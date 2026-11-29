@@ -172,7 +172,7 @@ steer 去重用的“已直接发给 agy 的输入”只放在内存里的 turn 
 |---|---|
 | `agent_thought_chunk` | `thinking_*`，折叠显示 |
 | `agent_message_chunk` | `text_*`，Markdown 渲染。`file:///abs` 链接原样保留 |
-| `tool_call`（第一次出现某个 id） | 结束当前 assistant 消息，生成镜像 toolCall，`done(toolUse)`。连续到达、中间没有文字的多个 tool_call，在 **150 ms 窗口**内合并进同一条消息，pi 会并行执行这些镜像，对应的卡片同时显示为“运行中” |
+| `tool_call`（第一次出现某个 id） | 结束当前 assistant 消息，生成镜像 toolCall，`done(toolUse)`。连续到达、中间没有文字的多个 tool_call，在从首个镜像工具开始计时的 **150 ms 总窗口**内合并进同一条消息；后续工具不延长窗口，pi 会并行执行这些镜像，对应的卡片同时显示为“运行中” |
 | `tool_call_update` | 直接由 Runtime 合并进工具状态表（**不经过** streamSimple，避免死锁），镜像 execute 通过 `onUpdate` 刷新状态，收到终态时 resolve |
 | `plan` | 镜像卡 `agy_todo`，结果是 Markdown 勾选清单；同一个 turn 内内容没变就不重复出卡（实测还没见过 agy 发这个事件） |
 | `session_info_update.title` | 如果 pi 会话还没有名字，用 `pi.setSessionName` 设置（只设置一次） |

@@ -80,6 +80,15 @@ test("mirror tools are callable but hidden from model tool declarations", async 
   assert.ok(!declared.some((n: string) => n.startsWith("agy_")), `hidden: ${declared.join(",")}`);
 });
 
+test("a steady stream of tools cannot keep the first batch open", async () => {
+  const { session } = await createSession(env);
+  await session.prompt("SCRIPT:staggered");
+  const batches = assistants(session).filter((m) => m.stopReason === "toolUse");
+  assert.ok(batches.length > 1, "the first batch must close before the burst ends");
+  assert.deepEqual(batches.flatMap((m) => m.content.filter((c: any) => c.type === "toolCall").map((c: any) => c.id)),
+    Array.from({ length: 8 }, (_, i) => "s" + i));
+});
+
 test("parallel tool calls land in one assistant message", async () => {
   const { session } = await createSession(env);
   await session.prompt("SCRIPT:parallel");

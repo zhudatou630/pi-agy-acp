@@ -326,9 +326,12 @@ async function pump(rt: Runtime, s: AcpSession, turn: Turn, writer: Writer, file
       }
       if (u.sessionUpdate !== "tool_call" && u.sessionUpdate !== "tool_call_update") continue;
       if (!emitMirror(s, writer, u.toolCallId)) continue;
-      // short window: agy often announces parallel tools back to back
+      // Collect parallel tools without letting later arrivals extend the batch.
+      const deadline = performance.now() + BATCH_MS;
       for (;;) {
-        const next = await turn.queue.next(BATCH_MS, signal);
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) break;
+        const next = await turn.queue.next(Math.ceil(remaining), signal);
         if (next === TIMEOUT) break;
         if (next.kind === "yield") continue; // the steer lands at this tool boundary anyway
         if (next.kind === "update" && (next.update.sessionUpdate === "tool_call" || next.update.sessionUpdate === "tool_call_update")) {
