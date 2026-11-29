@@ -325,10 +325,11 @@ steer 去重用的“已直接发给 agy 的输入”只放在内存里的 turn 
 
 - 在 ACP turn 的**最后一条** pi 消息上写用量，中间那些 toolUse 消息都写 0：
   - `cost` = `calculateCost(model, 计费累计)`，计费累计取 prompt 结果里的 `inputTokens` / `cachedReadTokens` / `cachedWriteTokens` / `outputTokens`，是这一轮所有内部调用之和；`outputTokens` 已含 `thoughtTokens`；价格取模型定义（含用户的 `modelOverrides`）；
+  - `billed` = 上述未缩放的整轮计费分项 `{ input, output, cacheRead, cacheWrite }`（仅当 ACP 报告了 `usage` 时写入），供 pi-web 等统计页按计费口径汇总，不受上下文缩放影响；
   - `totalTokens` = 最后一次 `usage_update.used`，即上下文占用；
   - `input` / `cacheRead` / `cacheWrite` = 把计费累计的三项按比例缩放到 `totalTokens`（保留缓存命中比例）；`output` 保持计费值。
-- 原因：pi 把单条消息的 `input + cacheRead` 当成一次请求的 prompt。若写入整轮累计，长回合会超过上下文窗口，被 pi 的静默溢出检查误判并触发压缩；写进 `totalTokens` 则会污染上下文估算（Zac #80 的教训）。代价是 token 分项不再是计费口径，费用仍是。
-- 被 steer 接管的 prompt 返回的计费用量累加进本轮，和最后一个 prompt 的一起计费。以错误（含配额用尽）结束的一轮同样记下已报告的用量（取消的不记）：pi 估算上下文时跳过 error 消息，溢出检测看的是错误文案，不受影响。
+- 原因：pi 把单条消息的 `input + cacheRead` 当成一次请求的 prompt。若写入整轮累计，长回合会超过上下文窗口，被 pi 的静默溢出检查误判并触发压缩；写进 `totalTokens` 则会污染上下文估算（Zac #80 的教训）。因此顶层分项服务于上下文估算，真实计费分项另存于 `billed`。
+- 被 steer 接管的 prompt 返回的计费用量累加进本轮，和最后一个 prompt 的一起计费，并标 `carried: true` 避免跨 steer 的单轮速度（TPS）失真。以错误（含配额用尽）结束的一轮同样记下已报告的用量（取消的不记）：pi 估算上下文时跳过 error 消息，溢出检测看的是错误文案，不受影响。
 - 没有 `usage_update` 的 turn（如 agy 自己的 `/compact`）不记用量：只有计费值时，pi 会把各项之和当成上下文占用。以下情况只会少算、不会多算，属于已接受的限制：agy 已结束但 pi 带着新输入另开 turn、或在后台等待期间 steer/停止时，前一个 prompt 的 usage 会被丢弃；回合中途在 pi 切换模型时，续接消息按新模型记名和计价；分档价格按整轮累计量选档（拿不到逐次调用的数）。
 
 ### 3.13 压缩
@@ -423,7 +424,6 @@ pi-web 已经把 `<来源>_bash/read/edit/write` 这类镜像工具显示成对�
 | 优先级 | 建议 | 不改的影响 |
 |---|---|---|
 | P2 | side chat 的工具守卫按原名放行 `read/grep/find/ls`，`agy_read` 等镜像卡会显示成“被拒绝”，而 agy 实际已经执行。建议按 `toolPresentation().as` 判断，或对镜像工具放行 | side chat 里用 agy 时卡片状态不对；agy 的行为不受影响 |
-| P2 | 全局 Usage 页用 token 数重新计价。插件记的 token 分项是按上下文占用缩放过的（3.12），重算出来的金额和会话面板不一致。建议优先用消息里记录的费用 | 两处金额不同 |
 | P2 | 渲染 `setStatus`，在 composer 旁边显示一行 agy 状态：后台任务数、tier | 状态只能通过 `/agy status` 和 notify 查看 |
 | P3 | 回合活动统计（`lib/turn-activity.ts`）调用 `toolPresentation` 时带上参数，agy 的搜索和抓取才能归到“浏览 / 调研” | 它们被算成“其他工具” |
 | P3 | `agy-wake` 这类“触发一轮回复的自定义消息”当作分组边界（现在只认 subagent-notification） | agy 主动汇报的回复并进上一个回合的分组 |
