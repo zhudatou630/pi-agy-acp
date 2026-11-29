@@ -25,6 +25,7 @@ test("text + thinking stream; only the user's text reaches agy", async () => {
   assert.equal(a.usage.totalTokens, 1234, "context usage comes from usage_update, not the cumulative total");
   // prompt classes are the context size split by agy's billed ratio: pi reads input+cacheRead of one message as one request's prompt
   assert.deepEqual([a.usage.input, a.usage.cacheRead, a.usage.cacheWrite, a.usage.output], [160, 1065, 9, 34]);
+  assert.deepEqual(a.usage.billed, { input: 900, output: 34, cacheRead: 6000, cacheWrite: 50 }, "unscaled billed totals are preserved for usage analytics");
   assert.equal(isContextOverflow(a, 2000), false, "billed totals across agy's internal calls must not trip pi's silent-overflow check");
   assert.ok(Math.abs(a.usage.cost.total - (900 * 1 + 6000 * 0.1 + 34 * 10) / 1e6) < 1e-12, "cost uses the configured prices");
   const frames = env.frames();
@@ -135,6 +136,7 @@ test("steer mid-turn is sent to agy immediately, exactly once, and lands in orde
   assert.match(lastText(session), /steer-received:banana/);
   // the superseded prompt's billed usage is added to the turn's, not dropped
   assert.equal(assistants(session).at(-1).usage.output, 34 + 7);
+  assert.equal(assistants(session).at(-1).usage.carried, true, "merged multi-prompt usage marks itself so TPS is not skewed across a steer");
 });
 
 test("refusal (agy's quota exhaustion) is reported as a quota error, not retried", async () => {

@@ -91,12 +91,16 @@ class Writer {
   }
 
   private applyUsage(usage?: Usage): void {
-    // Cost is priced from agy's billed totals for the whole turn (all internal calls). Token fields then describe
-    // the context: totalTokens = usage_update size, and the prompt classes are scaled to it (keeping the cache ratio),
+    // Cost is priced from agy's billed totals for the whole turn (all internal calls), and `billed` keeps those
+    // unscaled token totals for usage/cost analytics. The top-level token fields then describe the context:
+    // totalTokens = usage_update size, and the prompt classes are scaled to it (keeping the cache ratio),
     // because pi reads input+cacheRead of one message as a single request (silent-overflow check, context estimate).
     // shortcut: a turn with no usage_update (e.g. agy's own /compact) records nothing, as billed totals alone would pose as context size.
     if (usage?.used) {
-      const u = this.msg.usage;
+      const u = this.msg.usage as AssistantMessage["usage"] & {
+        billed?: { input: number; output: number; cacheRead: number; cacheWrite: number };
+        carried?: true;
+      };
       u.input = usage.acp?.inputTokens ?? 0;
       u.cacheRead = usage.acp?.cachedReadTokens ?? 0;
       u.cacheWrite = usage.acp?.cachedWriteTokens ?? 0;
@@ -104,6 +108,10 @@ class Writer {
       u.totalTokens = usage.used;
       calculateCost(this.model, u);
       const prompt = u.input + u.cacheRead + u.cacheWrite;
+      if (usage.acp) {
+        u.billed = { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite };
+      }
+      if (usage.carried) u.carried = true;
       if (prompt > 0) {
         const k = usage.used / prompt;
         u.cacheRead = Math.round(u.cacheRead * k);
@@ -276,6 +284,7 @@ function turnOutcome(turn: Turn, item: { result?: any; error?: Error }): { done:
 interface Usage {
   used?: number;
   acp?: { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number; cachedWriteTokens?: number };
+  carried?: boolean;
 }
 
 function finish(rt: Runtime, file: BindingFile, b: Binding, writer: Writer, reason: "stop" | "toolUse" | "length", usage?: Usage): void {
@@ -302,7 +311,11 @@ async function pump(rt: Runtime, s: AcpSession, turn: Turn, writer: Writer, file
       if (item.kind === "yield") return finish(rt, file, b, writer, "stop");
       if (item.kind === "end") {
         turn.closed = true;
-        const usage = { used: s.usage.used, acp: addUsage(turn.carriedUsage, item.result?.usage) };
+        const usage: Usage = {
+          used: s.usage.used,
+          acp: addUsage(turn.carriedUsage, item.result?.usage),
+          ...(turn.carriedUsage ? { carried: true } : {}),
+        };
         const end = turnOutcome(turn, item);
         if ("fail" in end) {
           if (end.fail === "aborted") return failWith(rt, file, b, writer, "aborted", end.message);
