@@ -103,13 +103,13 @@ export default function piAgyAcp(pi: ExtensionAPI) {
         let lastStatus = "";
         try {
           const state = await owner.waitTool(toolCallId, signal, (s) => {
-            const status = s.status;
-            if (status === lastStatus || !onUpdate) return;
-            lastStatus = status;
-            const note = s.status === "pending" ? "Waiting for permission…" : s.status === "in_progress" ? "agy is running…" : "";
+            const statusKey = `${s.status}:${s.holding ? 1 : 0}`;
+            if (statusKey === lastStatus || !onUpdate) return;
+            lastStatus = statusKey;
+            const note = s.status === "pending" ? "Waiting for permission…" : s.status === "in_progress" ? (s.holding ? "Running in background, waiting for completion…" : "agy is running…") : "";
             if (note) onUpdate({ content: [{ type: "text", text: note }], details: undefined as any });
           });
-          return mirrorResult(state) as any;
+          return await mirrorResult(state) as any;
         } finally {
           signal?.removeEventListener("abort", onAbort);
         }

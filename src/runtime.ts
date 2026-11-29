@@ -10,7 +10,7 @@ import { isTerminal, mergeToolUpdate, type ToolState } from "./mirror.ts";
 import { SubagentHost } from "./subagents.ts";
 import { holdsTurn, runsForever, TIMING, type Timing, Turn } from "./turn.ts";
 
-export const VERSION = "0.4.0";
+export const VERSION = "0.4.1";
 
 /** ~/.pi/agent/pi-agy-acp/config.json */
 export interface RuntimeConfig {
@@ -214,13 +214,22 @@ export class Runtime {
     process.once("exit", () => this.proc?.killSync());
   }
 
+  private cachedAgyPath?: { key: string; path: string };
+
   agyPath(): string | undefined {
+    const key = `${this.config.agyPath ?? ""}\0${process.env.PI_AGY_BIN ?? ""}\0${process.env.PATH ?? ""}`;
+    if (this.cachedAgyPath?.key === key) return this.cachedAgyPath.path;
     const candidates = [this.config.agyPath, process.env.PI_AGY_BIN];
     for (const dir of (process.env.PATH ?? "").split(path.delimiter)) if (dir) candidates.push(path.join(dir, "agy"));
     candidates.push(path.join(os.homedir(), ".local/bin/agy"));
     for (const c of candidates) {
       if (!c) continue;
-      try { fs.accessSync(c, fs.constants.X_OK); if (fs.statSync(c).isFile()) return c; } catch {}
+      try {
+        fs.accessSync(c, fs.constants.X_OK);
+        if (!fs.statSync(c).isFile()) continue;
+        this.cachedAgyPath = { key, path: c };
+        return c;
+      } catch {}
     }
     return undefined;
   }
@@ -268,6 +277,7 @@ export class Runtime {
       return await this.starting;
     } catch (err) {
       // a process whose handshake failed would otherwise stay alive, unreachable
+      this.cachedAgyPath = undefined;
       const failed = this.proc;
       this.proc = undefined;
       this.init = undefined;
@@ -288,16 +298,25 @@ export class Runtime {
 
   // -- sessions --------------------------------------------------------------
 
-  async listSessionIds(): Promise<Set<string>> {
+  private async *sessionPages() {
     const proc = await this.ensure();
-    const ids = new Set<string>();
     let cursor: string | undefined;
     for (let page = 0; page < 50; page++) {
       const res = await proc.request("session/list", cursor ? { cursor } : {}, 30_000);
-      for (const s of res?.sessions ?? []) ids.add(s.sessionId);
+      yield res?.sessions ?? [];
       cursor = res?.nextCursor;
       if (!cursor) break;
     }
+  }
+
+  async hasSessionId(id: string): Promise<boolean> {
+    for await (const page of this.sessionPages()) if (page.some((s: { sessionId: string }) => s.sessionId === id)) return true;
+    return false;
+  }
+
+  async listSessionIds(): Promise<Set<string>> {
+    const ids = new Set<string>();
+    for await (const page of this.sessionPages()) for (const s of page) ids.add(s.sessionId);
     return ids;
   }
 
@@ -329,8 +348,7 @@ export class Runtime {
         this.sessions.delete(id);
         await proc.request("session/close", { sessionId: id }, 10_000).catch(() => {});
       }
-      const ids = await this.listSessionIds();
-      if (!ids.has(id)) return undefined;
+      if (!await this.hasSessionId(id)) return undefined;
       const res = await proc.request("session/resume", { sessionId: id, cwd, mcpServers: this.agents.mcpServers(owner?.sessionId()) }, 60_000);
       const s = new AcpSession(id, cwd, res);
       this.sessions.set(id, s);
@@ -439,7 +457,10 @@ export class Runtime {
       // open, like pi's own bash. Daemons and schedules do not hold it.
       turn.phase = "grace";
       turn.endResult = item.result;
-      s.settleTools((t) => { if (!holdsTurn(t)) t.background = true; });
+      s.settleTools((t) => {
+        if (holdsTurn(t)) t.holding = true;
+        else t.background = true;
+      });
       return;
     }
     this.finishTurn(s, turn, item);

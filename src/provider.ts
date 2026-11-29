@@ -7,7 +7,8 @@ import { historyTranscript, inputsToBlocks, REPLAY_MAX_CHARS, type AcpBlock } fr
 import { type AcpSession, addUsage, type Runtime, type SessionOwner } from "./runtime.ts";
 import { TIMEOUT, type Turn } from "./turn.ts";
 
-const BATCH_MS = 150;
+const BATCH_IDLE_MS = 25;
+const BATCH_MAX_MS = 150;
 // agy maps only quota exhaustion to refusal; keep the raw reason as a fallback. Avoids pi's retry keywords.
 const QUOTA_MESSAGE = "Antigravity quota exhausted (agy stopReason: refusal). Wait for the quota to reset or switch models.";
 // agy never sees pi's tool list: a session without write-capable tools says so in words. Advisory, per request.
@@ -327,11 +328,12 @@ async function pump(rt: Runtime, s: AcpSession, turn: Turn, writer: Writer, file
       if (u.sessionUpdate !== "tool_call" && u.sessionUpdate !== "tool_call_update") continue;
       if (!emitMirror(s, writer, u.toolCallId)) continue;
       // Collect parallel tools without letting later arrivals extend the batch.
-      const deadline = performance.now() + BATCH_MS;
+      const deadline = performance.now() + BATCH_MAX_MS;
       for (;;) {
         const remaining = deadline - performance.now();
         if (remaining <= 0) break;
-        const next = await turn.queue.next(Math.ceil(remaining), signal);
+        const wait = Math.min(BATCH_IDLE_MS, Math.ceil(remaining));
+        const next = await turn.queue.next(wait, signal);
         if (next === TIMEOUT) break;
         if (next.kind === "yield") continue; // the steer lands at this tool boundary anyway
         if (next.kind === "update" && (next.update.sessionUpdate === "tool_call" || next.update.sessionUpdate === "tool_call_update")) {
