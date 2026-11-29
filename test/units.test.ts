@@ -4,13 +4,66 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { inputHash, matchBinding, newInputs, splitFresh, type BindingFile } from "../src/bindings.ts";
+import { BindingStore, inputHash, matchBinding, newInputs, splitFresh, type BindingFile } from "../src/bindings.ts";
 import { mapThinkingLevel, toPiModels, SEED_CATALOG } from "../src/catalog.ts";
 import { redact } from "../src/debug.ts";
 import { mergeToolUpdate, mirrorCall, mirrorResult, unifiedDiff } from "../src/mirror.ts";
 import { historyTranscript, inputsToBlocks, REPLAY_MAX_CHARS } from "../src/replay.ts";
-import { AcpSession } from "../src/runtime.ts";
+import { AcpProcess } from "../src/acp.ts";
+import { AcpSession, Runtime } from "../src/runtime.ts";
 import { TIMING, Turn } from "../src/turn.ts";
+
+test("large write and edit mirrors bound their previews without duplicating the result", async () => {
+  const body = "x".repeat(40_001);
+  const diff = { type: "diff", path: "file", oldText: "", newText: body };
+  const tool = mergeToolUpdate(undefined, { kind: "edit", content: [diff] });
+  const preview = (text: string, limit: number) => text.slice(0, limit) + "\n… (truncated, 40001 chars total; open the file to view all)";
+  assert.equal(mirrorCall(tool).args.content, preview(body, 32_000));
+  assert.equal((await mirrorResult(tool)).details.patch, undefined);
+  diff.oldText = "y".repeat(body.length);
+  assert.deepEqual(mirrorCall(tool).args, { path: "file", oldText: preview(diff.oldText, 24_000), newText: preview(body, 24_000) });
+  const result = await mirrorResult(tool);
+  assert.equal(result.details.patch, undefined);
+  assert.match(result.content[0].text, /diff omitted: \d+ chars/);
+});
+
+test("card previews use business keys, read ranges, and normalized empty command output", async () => {
+  const tool = mergeToolUpdate(undefined, { kind: "search", title: "Search", rawInput: { Query: "needle", SearchPath: "/src" } });
+  const { args } = mirrorCall(tool);
+  assert.deepEqual(Object.keys(args), ["query", "path", "title", "kind"]);
+  assert.equal(args.query, "needle");
+  assert.equal(args.path, "/src");
+  assert.deepEqual(mirrorCall({ ...tool, kind: "read", rawInput: { Path: "f", StartLine: 2, EndLine: 5 } }).args, { path: "f", startLine: 2, endLine: 5 });
+  const result = await mirrorResult({ ...tool, kind: "execute", rawOutput: { output: "Command exited with code 0.\n\nCommand output:\nNo output from the command.\n" } });
+  assert.equal(result.content[0].text, "(no output)");
+});
+
+test("loaded bindings stay cached without the disk file", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-bindings-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  new BindingStore(dir).save({ v: 1, piSessionId: "chat", bindings: [] });
+  const store = new BindingStore(dir);
+  const loaded = store.load("chat");
+  fs.unlinkSync(path.join(dir, "chat.json"));
+  assert.equal(store.load("chat"), loaded);
+});
+
+test("session lookup stops on the matching page", async () => {
+  const rt = Object.create(Runtime.prototype);
+  let calls = 0;
+  rt.ensure = async () => ({ request: async () => { calls++; return { sessions: [{ sessionId: "target" }], nextCursor: "more" }; } });
+  assert.equal(await rt.hasSessionId("target"), true);
+  assert.equal(calls, 1);
+});
+
+test("ACP frames several lines per chunk and keeps the partial tail", () => {
+  const proc = Object.create(AcpProcess.prototype);
+  const frames: number[] = [];
+  Object.assign(proc, { buf: "", opts: { debug: { write() {} } }, dispatch: (msg: number) => frames.push(msg) });
+  proc.onStdout("1\n2\n3");
+  proc.onStdout("4\n");
+  assert.deepEqual(frames, [1, 2, 34]);
+});
 
 test("thinking level mapping clamps to what the model offers", () => {
   const flash = ["low", "medium", "high"];
@@ -47,41 +100,41 @@ test("unified diff of snippets keeps shared lines as context", () => {
   assert.equal(unifiedDiff("/w/n.txt", null, "x\n"), "--- /dev/null\n+++ b/w/n.txt\n@@ -0,0 +1,1 @@\n+x\n");
 });
 
-test("edit diff: unique snippet gets real line numbers, ambiguous or empty does not", () => {
+test("edit diff: unique snippet gets real line numbers, ambiguous or empty does not", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agyacp-diff-"));
   const file = path.join(dir, "f.txt");
   fs.writeFileSync(file, "one\ntwo\nhello world\nfour\n");
   const s = mergeToolUpdate(undefined, { toolCallId: "t", kind: "edit", status: "completed", content: [{ type: "diff", path: file, oldText: "hi\n", newText: "hello world\n" }] });
-  const r = mirrorResult(s);
+  const r = await mirrorResult(s);
   assert.match(r.details.patch, /@@ -3,1 \+3,1 @@\n-hi\n\+hello world\n/);
   assert.equal(r.details.agy.lineNumbersUnknown, undefined);
   fs.writeFileSync(file, "x\nreturn;\ny\nreturn;\n");
   const dup = mergeToolUpdate(undefined, { toolCallId: "d", kind: "edit", status: "completed", content: [{ type: "diff", path: file, oldText: "a\n", newText: "return;\n" }] });
-  assert.equal(mirrorResult(dup).details.agy.lineNumbersUnknown, true);
+  assert.equal((await mirrorResult(dup)).details.agy.lineNumbersUnknown, true);
   const del = mergeToolUpdate(undefined, { toolCallId: "r", kind: "edit", status: "completed", content: [{ type: "diff", path: file, oldText: "x\n", newText: "" }] });
-  assert.equal(mirrorResult(del).details.agy.lineNumbersUnknown, true);
+  assert.equal((await mirrorResult(del)).details.agy.lineNumbersUnknown, true);
   // over 1 MiB: not read for line numbers, the snippet diff still shows
   fs.writeFileSync(file, "y".repeat(1024 * 1024) + "\nunique line\n");
-  const big = mirrorResult(mergeToolUpdate(undefined, { toolCallId: "b", kind: "edit", status: "completed", content: [{ type: "diff", path: file, oldText: "old\n", newText: "unique line\n" }] }));
+  const big = await mirrorResult(mergeToolUpdate(undefined, { toolCallId: "b", kind: "edit", status: "completed", content: [{ type: "diff", path: file, oldText: "old\n", newText: "unique line\n" }] }));
   assert.equal(big.details.agy.lineNumbersUnknown, true);
   assert.match(big.details.patch, /-old\n\+unique line\n/);
 });
 
-test("real agy 1.5.14 tool shapes map to pi-web friendly mirrors", () => {
+test("real agy 1.5.14 tool shapes map to pi-web friendly mirrors", async () => {
   // shapes copied from docs/research/agy-acp-handshake.md §4
   const cmd = mergeToolUpdate(undefined, { toolCallId: "c", name: "run_command", kind: "execute", title: "ls -la", status: "in_progress", rawInput: { CommandLine: "ls -la", WaitMsBeforeAsync: 5000, toolSummary: "List directory contents" } });
   assert.deepEqual(mirrorCall(cmd), { name: "agy_bash", args: { command: "ls -la" } });
   const done = mergeToolUpdate(cmd, { toolCallId: "c", status: "completed", rawOutput: { output: "Created At: 2026-11-22T21:53:47+08:00\nCompleted At: 2026-11-22T21:53:47+08:00\nCommand exited with code 0.\n\nCommand output:\ntotal 12\r\n-rw-r--r-- 1 u u 12 hello.txt\r\n", exit_code: 0 }, content: [{ type: "content", content: { type: "text", text: "Created At: 2026-11-22T21:53:47+08:00\nCompleted At: 2026-11-22T21:53:47+08:00\nCommand exited with code 0.\n\nCommand output:\ntotal 12\r\n-rw-r--r-- 1 u u 12 hello.txt\r\n" } }] });
-  const r = mirrorResult(done);
+  const r = await mirrorResult(done);
   assert.equal(r.content[0].text, "total 12\n-rw-r--r-- 1 u u 12 hello.txt\n");
   assert.equal(r.isError, false);
   // a command agy finished in the background has no timing lines
-  const bg = mirrorResult(mergeToolUpdate(undefined, { toolCallId: "b", kind: "execute", status: "completed", rawOutput: { output: "Command exited with code 0.\n\nCommand output:\nWAKE_DONE\n", exit_code: 0 } }));
+  const bg = await mirrorResult(mergeToolUpdate(undefined, { toolCallId: "b", kind: "execute", status: "completed", rawOutput: { output: "Command exited with code 0.\n\nCommand output:\nWAKE_DONE\n", exit_code: 0 } }));
   assert.equal(bg.content[0].text, "WAKE_DONE\n");
   // plain output that merely looks like part of the header is left alone
-  const plain = mirrorResult(mergeToolUpdate(undefined, { toolCallId: "p", kind: "execute", status: "completed", rawOutput: { output: "\nCommand output:\nfoo", exit_code: 0 } }));
+  const plain = await mirrorResult(mergeToolUpdate(undefined, { toolCallId: "p", kind: "execute", status: "completed", rawOutput: { output: "\nCommand output:\nfoo", exit_code: 0 } }));
   assert.equal(plain.content[0].text, "\nCommand output:\nfoo");
-  const failed = mirrorResult(mergeToolUpdate(cmd, { toolCallId: "c", status: "completed", rawOutput: { output: "boom", exit_code: 2 } }));
+  const failed = await mirrorResult(mergeToolUpdate(cmd, { toolCallId: "c", status: "completed", rawOutput: { output: "boom", exit_code: 2 } }));
   assert.equal(failed.isError, true);
   const write = mergeToolUpdate(undefined, { toolCallId: "w", name: "write_file", kind: "edit", title: "File hello.txt", status: "in_progress", locations: [{ path: "/w/hello.txt" }], rawInput: { Content: "hi\n", Path: "/w/hello.txt" } });
   assert.deepEqual(mirrorCall(write), { name: "agy_write", args: { path: "/w/hello.txt", content: "hi\n" } });
@@ -226,12 +279,12 @@ test("replay edge cases: cut mid tool loop, background and exit codes, note budg
   assert.match(plan, /\[plan\]\n- \[x\] step one\n- \[ \] \*\*in progress\*\* step two/);
 });
 
-test("long command output keeps its end and the exit note; other results keep their start", () => {
+test("long command output keeps its end and the exit note; other results keep their start", async () => {
   const long = "x".repeat(30_000) + "\nError: build failed";
-  const failed = mirrorResult({ id: "c", kind: "execute", status: "completed", rawOutput: { output: long, exit_code: 2 }, content: [], locations: [] });
+  const failed = await mirrorResult({ id: "c", kind: "execute", status: "completed", rawOutput: { output: long, exit_code: 2 }, content: [], locations: [] });
   assert.match(failed.content[0].text, /^… \(truncated, 30020 chars total; the end is shown\)\n/);
   assert.match(failed.content[0].text, /Error: build failed\nexit 2$/);
-  const read = mirrorResult({ id: "r", kind: "read", status: "completed", content: [{ type: "content", content: { type: "text", text: "head" + "y".repeat(30_000) } }], locations: [] });
+  const read = await mirrorResult({ id: "r", kind: "read", status: "completed", content: [{ type: "content", content: { type: "text", text: "head" + "y".repeat(30_000) } }], locations: [] });
   assert.match(read.content[0].text, /^head/);
   assert.match(read.content[0].text, /truncated, 30004 chars total\)$/);
 });

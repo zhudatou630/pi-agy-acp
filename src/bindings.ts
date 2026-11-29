@@ -31,6 +31,8 @@ export interface BindingFile {
 }
 
 export class BindingStore {
+  private cache = new Map<string, BindingFile>();
+  private dirReady = false;
   private readonly dir: string;
   constructor(dir: string) {
     this.dir = dir;
@@ -41,22 +43,30 @@ export class BindingStore {
   }
 
   load(piSessionId: string): BindingFile {
+    const cached = this.cache.get(piSessionId);
+    if (cached) return cached;
+    let file: BindingFile = { v: 1, piSessionId, bindings: [] };
     try {
       const data = JSON.parse(fs.readFileSync(this.file(piSessionId), "utf8")) as BindingFile;
-      if (data?.v === 1 && Array.isArray(data.bindings)) return data;
+      if (data?.v === 1 && Array.isArray(data.bindings)) file = data;
     } catch {}
-    return { v: 1, piSessionId, bindings: [] };
+    this.cache.set(piSessionId, file);
+    return file;
   }
 
   save(data: BindingFile): void {
     data.bindings.sort((a, b) => b.lastActive - a.lastActive);
     data.bindings = data.bindings.slice(0, MAX_BINDINGS);
     for (const b of data.bindings) b.produced = b.produced.slice(-MAX_PRODUCED);
-    fs.mkdirSync(this.dir, { recursive: true });
+    if (!this.dirReady) {
+      fs.mkdirSync(this.dir, { recursive: true });
+      this.dirReady = true;
+    }
     const file = this.file(data.piSessionId);
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, file);
+    this.cache.set(data.piSessionId, data);
   }
 
   /** Delete mapping files untouched for maxAgeMs. */

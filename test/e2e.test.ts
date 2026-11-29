@@ -57,7 +57,7 @@ test("agy tools become mirror cards with diff and command; permissions are grant
   assert.deepEqual(calls[2].arguments, { command: "ls -la" });
   const results = session.messages.filter((m: any) => m.role === "toolResult");
   assert.equal(results.length, 3);
-  assert.match(results[0].details.patch, /^--- \/dev\/null\n\+\+\+ b\/tmp\/fake-ws\/a\.txt\n@@ -0,0 \+1,1 @@\n\+hi\n$/);
+  assert.equal(results[0].details.patch, undefined);
   assert.match(results[1].details.patch, /@@ -1,1 \+1,1 @@\n-hi\n\+hello\n/);
   assert.equal(results[2].isError, false);
   assert.match(results[2].content[0].text, /^total 0\n/);
@@ -80,13 +80,21 @@ test("mirror tools are callable but hidden from model tool declarations", async 
   assert.ok(!declared.some((n: string) => n.startsWith("agy_")), `hidden: ${declared.join(",")}`);
 });
 
-test("a steady stream of tools cannot keep the first batch open", async () => {
+test("idle gap closes a batch early; a steady fast stream still caps at 150 ms", async () => {
   const { session } = await createSession(env);
   await session.prompt("SCRIPT:staggered");
-  const batches = assistants(session).filter((m) => m.stopReason === "toolUse");
-  assert.ok(batches.length > 1, "the first batch must close before the burst ends");
-  assert.deepEqual(batches.flatMap((m) => m.content.filter((c: any) => c.type === "toolCall").map((c: any) => c.id)),
+  const idleBatches = assistants(session).filter((m) => m.stopReason === "toolUse");
+  assert.equal(idleBatches[0].content.filter((c: any) => c.type === "toolCall").length, 1, "idle batch closes before the next tool at 45 ms");
+  assert.deepEqual(idleBatches.flatMap((m) => m.content.filter((c: any) => c.type === "toolCall").map((c: any) => c.id)),
     Array.from({ length: 8 }, (_, i) => "s" + i));
+
+  const { session: fast } = await createSession(env);
+  await fast.prompt("SCRIPT:steady");
+  const fastBatches = assistants(fast).filter((m) => m.stopReason === "toolUse");
+  assert.ok(fastBatches.length > 1, "the first batch must close at the 150 ms cap");
+  assert.ok(fastBatches[0].content.filter((c: any) => c.type === "toolCall").length > 1, "tools within 25 ms still merge");
+  assert.deepEqual(fastBatches.flatMap((m) => m.content.filter((c: any) => c.type === "toolCall").map((c: any) => c.id)),
+    Array.from({ length: 22 }, (_, i) => "f" + i));
 });
 
 test("parallel tool calls land in one assistant message", async () => {

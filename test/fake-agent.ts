@@ -137,6 +137,12 @@ function serve() {
           u({ sessionUpdate: "tool_call", toolCallId: "s" + i, kind: "read", title: "Read x", status: "completed" });
         }
         return finish("end_turn");
+      case "steady":
+        for (let i = 0; i < 22; i++) {
+          if (i) await sleep(10);
+          u({ sessionUpdate: "tool_call", toolCallId: "f" + i, kind: "read", title: "Read x", status: "completed" });
+        }
+        return finish("end_turn");
       case "parallel":
         u({ sessionUpdate: "tool_call", toolCallId: "p1", kind: "read", title: "Read x", status: "in_progress", locations: [{ path: "/tmp/x" }] });
         u({ sessionUpdate: "tool_call", toolCallId: "p2", kind: "read", title: "Read y", status: "in_progress", locations: [{ path: "/tmp/y" }] });

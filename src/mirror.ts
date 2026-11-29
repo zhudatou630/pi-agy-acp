@@ -1,5 +1,5 @@
 // ACP tool_call state → pi mirror tool calls/results shaped for pi-web's renderers.
-import fs from "node:fs";
+import fs from "node:fs/promises";
 
 export type ToolStatus = "pending" | "in_progress" | "completed" | "failed";
 
@@ -15,6 +15,7 @@ export interface ToolState {
   locations: { path: string; line?: number }[];
   /** The ACP turn ended while the tool was still running (agy keeps it in the background). */
   background?: boolean;
+  holding?: boolean;
   /** Process exited or session was cancelled. */
   aborted?: string;
   /** pi-web's card details of the sub-agent this call started (links the card to the child session). */
@@ -61,6 +62,19 @@ function primaryPath(s: ToolState): string | undefined {
   return diffBlock(s)?.path ?? s.locations[0]?.path ?? pick(inputOf(s), "Path", "path", "AbsolutePath", "TargetFile", "file_path");
 }
 
+const MAX_WRITE_PREVIEW = 32_000;
+const MAX_EDIT_ARG = 24_000;
+const MAX_PATCH_CHARS = 40_000;
+
+function preview(text: string, limit: number): string {
+  return text.length <= limit ? text : text.slice(0, limit) + `\n… (truncated, ${text.length} chars total; open the file to view all)`;
+}
+
+const previewAliases = new Map(Object.entries({
+  Query: "query", Url: "query", URL: "query", Pattern: "pattern", Glob: "pattern",
+  SearchPath: "path", SearchDirectory: "path", Directory: "path", Path: "path", AbsolutePath: "path",
+}));
+
 /** pi tool name + arguments for a mirror call. Arguments only drive pi-web's display. */
 export function mirrorCall(s: ToolState): { name: string; args: Record<string, any> } {
   const input = inputOf(s);
@@ -73,18 +87,29 @@ export function mirrorCall(s: ToolState): { name: string; args: Record<string, a
     const path = primaryPath(s) ?? s.title ?? "";
     const oldText = d?.oldText ?? pick(input, "Target", "TargetContent", "old_string", "oldText");
     const newText = d?.newText ?? pick(input, "Replacement", "ReplacementContent", "new_string", "newText");
-    if (oldText != null && oldText !== "") return { name: "agy_edit", args: { path, oldText: String(oldText), newText: String(newText ?? "") } };
+    if (oldText != null && oldText !== "") return { name: "agy_edit", args: { path, oldText: preview(String(oldText), MAX_EDIT_ARG), newText: preview(String(newText ?? ""), MAX_EDIT_ARG) } };
     const content = d?.newText ?? pick(input, "Content", "content", "CodeContent") ?? "";
-    return { name: "agy_write", args: { path, content: String(content) } };
+    return { name: "agy_write", args: { path, content: preview(String(content), MAX_WRITE_PREVIEW) } };
   }
-  if (s.kind === "read") return { name: "agy_read", args: { path: primaryPath(s) ?? s.title ?? "" } };
+  if (s.kind === "read") {
+    const args: Record<string, any> = { path: primaryPath(s) ?? s.title ?? "" };
+    const start = input.StartLine ?? input.startLine;
+    const end = input.EndLine ?? input.endLine;
+    if (typeof start === "number") args.startLine = start;
+    if (typeof end === "number") args.endLine = end;
+    return { name: "agy_read", args };
+  }
   const title = isSubagentTool(s.name) ? `pi agent: ${input.description || input.subagent_type || input.resume || "task"}` : s.title;
-  const args: Record<string, any> = { title: title ?? s.name ?? s.kind ?? "tool" };
-  if (s.kind) args.kind = s.kind;
+  const args: Record<string, any> = {};
   for (const [k, v] of Object.entries(input)) {
-    if (k === "toolSummary") continue;
-    if (["string", "number", "boolean"].includes(typeof v) && String(v).length <= 500) args[k] = v;
+    if (k === "toolSummary" || k === "title" || k === "kind") continue;
+    if (!["string", "number", "boolean"].includes(typeof v) || String(v).length > 500) continue;
+    const alias = previewAliases.get(k);
+    if (alias) args[alias] ??= v;
+    else args[k] = v;
   }
+  args.title = title ?? s.name ?? s.kind ?? "tool";
+  if (s.kind) args.kind = s.kind;
   return { name: "agy_tool", args };
 }
 
@@ -116,7 +141,7 @@ export interface MirrorResult {
   isError: boolean;
 }
 
-export function mirrorResult(s: ToolState): MirrorResult {
+export async function mirrorResult(s: ToolState): Promise<MirrorResult> {
   const details: Record<string, any> = { ...s.subagent, agy: { title: s.title, kind: s.kind, name: s.name, status: s.status } };
   const notes: string[] = [];
   if (s.aborted) return { content: [{ type: "text", text: s.aborted }], details, isError: true };
@@ -133,11 +158,15 @@ export function mirrorResult(s: ToolState): MirrorResult {
       details.agy.exitCode = exit;
       if (exit !== 0) { isError = true; notes.push(`exit ${exit}`); }
     }
-    if (!text.trim()) text = "(no output)";
+    if (!text.trim() || text.trim() === "No output from the command.") text = "(no output)";
   } else if (s.kind === "edit") {
-    const patch = patchFor(s);
-    if (patch) { details.patch = patch.patch; if (!patch.located) details.agy.lineNumbersUnknown = true; }
+    const patch = await patchFor(s);
     text = text.trim() || (isError ? "Edit failed" : `Edited ${primaryPath(s) ?? ""}`);
+    if (patch && patch.patch.length > MAX_PATCH_CHARS) notes.push(`(diff omitted: ${patch.patch.length} chars; open the file to view changes)`);
+    else if (patch) {
+      details.patch = patch.patch;
+      if (!patch.located) details.agy.lineNumbersUnknown = true;
+    }
   } else if (!text.trim()) {
     const p = primaryPath(s);
     text = isError ? "Failed" : s.kind === "read" && p ? `Read ${p}` : "Done";
@@ -148,24 +177,22 @@ export function mirrorResult(s: ToolState): MirrorResult {
 }
 
 /** Unified diff for an ACP diff block; line numbers come from locating newText in the current file. */
-export function patchFor(s: ToolState): { patch: string; located: boolean } | undefined {
+async function patchFor(s: ToolState): Promise<{ patch: string; located: boolean } | undefined> {
   const d = diffBlock(s);
-  if (!d) return undefined;
+  if (!d?.oldText) return undefined;
   let start = 1;
   let located = false;
-  if (d.oldText) {
-    try {
-      // only trust a unique, non-empty match; otherwise show the snippet without line numbers
-      // a big file is not read on pi's event loop just for line numbers
-      const st = fs.statSync(d.path);
-      const current = st.isFile() && st.size <= LOCATE_MAX_BYTES ? fs.readFileSync(d.path, "utf8") : "";
-      const at = d.newText && current ? current.indexOf(d.newText) : -1;
-      if (at >= 0 && current.indexOf(d.newText, at + 1) < 0) { start = current.slice(0, at).split("\n").length; located = true; }
-    } catch {}
-  } else {
-    located = true;
-  }
-  return { patch: unifiedDiff(d.path, d.oldText ?? null, d.newText, start), located };
+  try {
+    // Only a unique, non-empty match in a small file supplies reliable line numbers.
+    const st = await fs.stat(d.path);
+    const current = st.isFile() && st.size <= LOCATE_MAX_BYTES ? await fs.readFile(d.path, "utf8") : "";
+    const at = d.newText ? current.indexOf(d.newText) : -1;
+    if (at >= 0 && current.indexOf(d.newText, at + 1) < 0) {
+      for (let i = 0; i < at; i++) if (current.charCodeAt(i) === 10) start++;
+      located = true;
+    }
+  } catch {}
+  return { patch: unifiedDiff(d.path, d.oldText, d.newText, start), located };
 }
 
 function lines(text: string): string[] {

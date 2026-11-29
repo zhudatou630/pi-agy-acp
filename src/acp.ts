@@ -144,10 +144,11 @@ export class AcpProcess {
     // a frame spanning many chunks: look for its end only in the new data
     if (!chunk.includes("\n")) { this.buf += chunk; return; }
     this.buf += chunk;
+    let start = 0;
     let i: number;
-    while ((i = this.buf.indexOf("\n")) >= 0) {
-      const line = this.buf.slice(0, i).trim();
-      this.buf = this.buf.slice(i + 1);
+    while ((i = this.buf.indexOf("\n", start)) >= 0) {
+      const line = this.buf.slice(start, i).trim();
+      start = i + 1;
       if (!line) continue;
       let msg: any;
       try {
@@ -159,6 +160,7 @@ export class AcpProcess {
       this.opts.debug.write("in", msg);
       this.dispatch(msg);
     }
+    if (start > 0) this.buf = this.buf.slice(start);
   }
 
   private dispatch(msg: any): void {

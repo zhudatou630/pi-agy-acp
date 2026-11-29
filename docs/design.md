@@ -172,7 +172,7 @@ steer 去重用的“已直接发给 agy 的输入”只放在内存里的 turn 
 |---|---|
 | `agent_thought_chunk` | `thinking_*`，折叠显示 |
 | `agent_message_chunk` | `text_*`，Markdown 渲染。`file:///abs` 链接原样保留 |
-| `tool_call`（第一次出现某个 id） | 结束当前 assistant 消息，生成镜像 toolCall，`done(toolUse)`。连续到达、中间没有文字的多个 tool_call，在从首个镜像工具开始计时的 **150 ms 总窗口**内合并进同一条消息；后续工具不延长窗口，pi 会并行执行这些镜像，对应的卡片同时显示为“运行中” |
+| `tool_call`（第一次出现某个 id） | 结束当前 assistant 消息，生成镜像 toolCall，`done(toolUse)`。连续到达、中间没有文字的多个 tool_call，在从首个镜像工具开始计时的 **150 ms 总窗口**内合并进同一条消息；静默 **25 ms** 即结束合批，后续工具不延长总窗口，pi 会并行执行这些镜像，对应的卡片同时显示为“运行中” |
 | `tool_call_update` | 直接由 Runtime 合并进工具状态表（**不经过** streamSimple，避免死锁），镜像 execute 通过 `onUpdate` 刷新状态，收到终态时 resolve |
 | `plan` | 镜像卡 `agy_todo`，结果是 Markdown 勾选清单；同一个 turn 内内容没变就不重复出卡（实测还没见过 agy 发这个事件） |
 | `session_info_update.title` | 如果 pi 会话还没有名字，用 `pi.setSessionName` 设置（只设置一次） |
@@ -185,10 +185,10 @@ steer 去重用的“已直接发给 agy 的输入”只放在内存里的 turn 
 | agy kind / name | pi toolName | arguments（pi-web 的显示） | 结果 |
 |---|---|---|---|
 | execute（run_command） | `agy_bash` | `{command}`，显示为命令卡，可复制 | 去掉 "Created At…Command output:" 前缀后的输出；`exit_code≠0` 或 failed 时 `isError` |
-| edit，同时有 oldText 和 newText（edit_file） | `agy_edit` | `{path, oldText, newText}` | `details.patch` 为统一 diff，pi-web 显示为并排 diff |
-| edit，只有 newText（write_file） | `agy_write` | `{path, content}`，显示写入的内容 | `details.patch`（`/dev/null` → 新文件） |
-| read | `agy_read` | `{path}`，可以打开文件 | 截断到 2 万字符 |
-| search / fetch / think / other / MCP | `agy_tool` | `{title, kind, ...rawInput 里的简单字段}` | content 里的文本 |
+| edit，同时有 oldText 和 newText（edit_file） | `agy_edit` | `{path, oldText, newText}` | 两侧参数各预览前 24,000 字符；统一 diff 不超过 40,000 字符时写入 `details.patch` 并排显示，否则正文提示已省略 |
+| edit，只有 newText（write_file） | `agy_write` | `{path, content}`，预览前 32,000 字符 | 不生成 `details.patch`，避免重复显示和存储 |
+| read | `agy_read` | `{path}`，有行号时附 `startLine` / `endLine` | 截断到 2 万字符 |
+| search / fetch / think / other / MCP | `agy_tool` | 简单业务参数在 `title`、`kind` 前；常见预览键统一为 `query` / `pattern` / `path` | content 里的文本 |
 | plan | `agy_todo` | `{entries}` | 勾选清单 |
 
 补充说明：
@@ -408,7 +408,7 @@ replay 上限（6 万字符）、空闲退出（30 分钟）、卡死保护（10
 | 层 | 覆盖 |
 |---|---|
 | 单元 | JSON-RPC 分帧和双向请求；ACP 事件 → pi 事件，包括 index 配对和唯一的终止事件；diff 生成；锚点匹配和 delivered 去重；replay 截断；权限选项映射 |
-| 集成（provider + 假 agent） | 文本和思考流；tool → toolUse → 镜像 resolve → 续接；150 ms 内的并行合并；权限的允许、拒绝、超时、无 UI；取消；steer 不重发；进程重启后 resume 并重新设置配置；list 里没有该会话时 replay；未登录提示；崩溃不自动重发；进程组清理后不留孙子进程 |
+| 集成（provider + 假 agent） | 文本和思考流；tool → toolUse → 镜像 resolve → 续接；静默 25 ms、总计最多 150 ms 的并行合批；权限的允许、拒绝、超时、无 UI；取消；steer 不重发；进程重启后 resume 并重新设置配置；list 里没有该会话时 replay；未登录提示；崩溃不自动重发；进程组清理后不留孙子进程 |
 | pi SDK 端到端 | 用 `createAgentSessionServices` 在进程内跑真实的 agent loop：验证镜像工具对模型隐藏但可以执行、toolResult 续接、fork 后新建 ACP 会话、压缩后保留 ACP 会话、responseId 能保存到下一轮 |
 | 子代理（`test/subagents.test.ts`） | 假 agy 按真实顺序走 MCP：tool_call、权限、tools/call；假的 pi-web 桥记录 start/resume 参数；真的 `pi-agent wait` 经 socket 取报告；不允许委派的会话 `mcpServers` 为空 |
 | 宿主行为（`test/host.test.ts`） | pi-web 的做法照搬到 SDK 上：子代理共用父会话的 ModelRuntime、自动命名的临时 Agent、只读工具集、压缩钩子、`/agy compact` |
