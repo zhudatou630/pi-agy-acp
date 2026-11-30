@@ -35,6 +35,9 @@ function bridge(): Bridge | undefined {
   return b?.version === 2 ? b : undefined;
 }
 
+/** A name per pi session: agy suffixes a name it already knows with a fresh hash, so a shared "pi" made tool names change across agy restarts. */
+export const serverName = (piSessionId: string) => `pi_${crypto.createHash("sha256").update(piSessionId).digest("hex").slice(0, 16)}`;
+
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
 /** One per pi process (lives on the runtime): the socket agy's helper processes connect to. */
@@ -59,7 +62,7 @@ export class SubagentHost {
     this.listen();
     const token = crypto.randomUUID();
     this.tokens.set(token, piSessionId);
-    return [{ name: "pi", command: process.execPath, args: [CLI, "mcp", this.socket], env: [{ name: "PI_AGY_MCP_TOKEN", value: token }] }];
+    return [{ name: serverName(piSessionId), command: process.execPath, args: [CLI, "mcp", this.socket], env: [{ name: "PI_AGY_MCP_TOKEN", value: token }] }];
   }
 
   private listen(): void {
@@ -120,8 +123,12 @@ export class SubagentHost {
     if (!b) return reply("Pi Web sub-agents are not available here.", true);
     const args = params.arguments ?? {};
     const meta = params._meta ?? {};
-    const acp = this.sessions.get(meta["antigravity.google/root_conversation_id"] ?? meta["antigravity.google/conversation_id"]);
+    // agy's own subagents call with their leaf conversation id; their root is our session
+    const found = [meta["antigravity.google/conversation_id"], meta["antigravity.google/root_conversation_id"]].map((id) => this.sessions.get(id)).filter((s) => !!s);
+    const acp = found[0];
     try {
+      // agy routes tool names process-wide, so a session can reach another session's server: only serve a proven owner
+      if (!acp || found.some((s) => s.owner?.sessionId() !== parentSessionId)) return reply("This pi tool belongs to another session; use the one listed in your own tools.", true);
       if (name !== TOOL) {
         const sessionId = str(args.agent_id);
         if (!sessionId) return reply("agent_id is required.", true);

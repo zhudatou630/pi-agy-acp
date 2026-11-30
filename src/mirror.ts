@@ -23,7 +23,7 @@ export interface ToolState {
 }
 
 /** Only the delegation tool gets a subagent card; agy may put a hex hash after the server name. */
-export const isSubagentTool = (name: string | undefined) => !!name && /^mcp_pi_(?:[0-9a-f]+_)?Agent$/.test(name);
+export const isSubagentTool = (name: string | undefined) => !!name && /^mcp_pi_(?:[0-9a-f]+_){0,2}Agent$/.test(name);
 
 export const MIRROR_TOOLS = ["agy_bash", "agy_edit", "agy_write", "agy_read", "agy_tool", "agy_todo"] as const;
 
