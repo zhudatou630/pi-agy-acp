@@ -183,9 +183,9 @@ test("a call from another session, or from one we cannot place, is refused", asy
   const { session: owner } = await createSession(env);
   allowed.add(owner.sessionManager.getSessionId());
   await owner.prompt("SCRIPT:text"); // its ACP session holds a server whose relay has not connected yet
+  const { session } = await createSession(env);
+  allowed.add(session.sessionManager.getSessionId());
   for (const script of ["SCRIPT:subagent foreign", "SCRIPT:subagent stranger", "SCRIPT:subagent foreignroot"]) {
-    const { session } = await createSession(env); // a relay token connects once, as agy keeps the server running
-    allowed.add(session.sessionManager.getSessionId());
     const from = calls.length;
     await session.prompt(script);
     assert.deepEqual(calls.slice(from), [], `${script}: nothing reaches pi-web`);
@@ -225,6 +225,10 @@ test("each pi session gets its own server name, fixed across versions", () => {
   const [a, b] = ["00000000-0000-7000-8000-000000000001", "00000000-0000-7000-8000-000000000002"];
   assert.equal(serverName(a), "pi_22f89e6d27b4acfe", "changing this breaks tool names in existing histories");
   assert.notEqual(serverName(a), serverName(b));
+  // the same config on every mount: agy suffixes a server whose config changed
+  allowed.add(a);
+  const host = new SubagentHost(`${env.root}/same/home`, new Map(), () => {});
+  assert.deepEqual(host.mcpServers(a), host.mcpServers(a));
 });
 
 test("on a fresh install the socket's directory is created", () => {

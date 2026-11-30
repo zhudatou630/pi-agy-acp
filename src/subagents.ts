@@ -44,8 +44,9 @@ const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : unde
 export class SubagentHost {
   readonly socket: string;
   private server: net.Server | undefined;
-  /** MCP server token → the pi session it was started for. */
+  /** MCP server token → the pi session it was started for, and back. */
   private readonly tokens = new Map<string, string>();
+  private readonly tokenOf = new Map<string, string>();
   private readonly sessions: Map<string, AcpSession>;
   private readonly log: (kind: string, data: unknown) => void;
 
@@ -60,8 +61,13 @@ export class SubagentHost {
     const b = bridge();
     if (!b || !piSessionId || !b.available(piSessionId)) return [];
     this.listen();
-    const token = crypto.randomUUID();
-    this.tokens.set(token, piSessionId);
+    // one token per pi session: agy suffixes the tool names of a server whose config changed
+    let token = this.tokenOf.get(piSessionId);
+    if (!token) {
+      token = crypto.randomUUID();
+      this.tokenOf.set(piSessionId, token);
+      this.tokens.set(token, piSessionId);
+    }
     return [{ name: serverName(piSessionId), command: process.execPath, args: [CLI, "mcp", this.socket], env: [{ name: "PI_AGY_MCP_TOKEN", value: token }] }];
   }
 
@@ -88,10 +94,8 @@ export class SubagentHost {
       try { msg = JSON.parse(line); } catch { return c.destroy(); }
       if (piSessionId) return void this.mcp(c, piSessionId, msg);
       // the first line says who is calling
-      if (typeof msg?.mcp === "string" && this.tokens.has(msg.mcp)) {
-        piSessionId = this.tokens.get(msg.mcp);
-        this.tokens.delete(msg.mcp); // one relay per token: a captured one is useless afterwards
-      } else c.destroy();
+      if (typeof msg?.mcp === "string" && this.tokens.has(msg.mcp)) piSessionId = this.tokens.get(msg.mcp);
+      else c.destroy();
     });
   }
 
