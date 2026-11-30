@@ -24,7 +24,7 @@ export interface ToolState {
 
 /** How agy names our MCP tool (server "pi", tool "subagent"): `mcp_pi_subagent`, or with a hash after
  *  the server name when it already knows another server called "pi" (`mcp_pi_9f9e3b21_subagent`). */
-export const isSubagentTool = (name: string | undefined) => !!name && /^mcp_pi_(?:[0-9a-z]+_)?subagent$/.test(name);
+export const isSubagentTool = (name: string | undefined) => !!name && /^mcp_pi_(?:[0-9a-f]+_)?subagent$/.test(name);
 
 export const MIRROR_TOOLS = ["agy_bash", "agy_edit", "agy_write", "agy_read", "agy_tool", "agy_todo"] as const;
 

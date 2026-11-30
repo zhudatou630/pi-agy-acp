@@ -7,11 +7,18 @@ import { test } from "node:test";
 import { BindingStore, inputHash, matchBinding, newInputs, splitFresh, type BindingFile } from "../src/bindings.ts";
 import { mapThinkingLevel, toPiModels, SEED_CATALOG } from "../src/catalog.ts";
 import { redact } from "../src/debug.ts";
-import { mergeToolUpdate, mirrorCall, mirrorResult, unifiedDiff } from "../src/mirror.ts";
+import { isSubagentTool, mergeToolUpdate, mirrorCall, mirrorResult, unifiedDiff } from "../src/mirror.ts";
 import { historyTranscript, inputsToBlocks, REPLAY_MAX_CHARS } from "../src/replay.ts";
 import { AcpProcess } from "../src/acp.ts";
 import { AcpSession, Runtime } from "../src/runtime.ts";
 import { TIMING, Turn } from "../src/turn.ts";
+
+test("only subagent start/resume tool names get subagent cards", () => {
+  assert.equal(isSubagentTool("mcp_pi_subagent"), true);
+  assert.equal(isSubagentTool("mcp_pi_9f9e3b21_subagent"), true);
+  assert.equal(isSubagentTool("mcp_pi_abort_subagent"), false);
+  assert.equal(isSubagentTool("mcp_pi_9f9e3b21_abort_subagent"), false);
+});
 
 test("large write and edit mirrors bound their previews without duplicating the result", async () => {
   const body = "x".repeat(40_001);

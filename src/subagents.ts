@@ -1,6 +1,4 @@
-// pi-web sub-agents for agy: an MCP tool agy calls to start one, a command it runs to wait for it.
-// agy gives an MCP call at most 180 s, so the tool returns at once; the wait runs as agy's own
-// background command, which wakes agy with the report when the agent finishes.
+// MCP relay for pi-web subagents; pi-web owns execution and pushes completion reports.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -11,28 +9,30 @@ import { isSubagentTool, isTerminal } from "./mirror.ts";
 import type { AcpSession } from "./runtime.ts";
 
 /** pi-web's host bridge (lib/subagent-bridge.ts there). Absent in the pi TUI. */
-const BRIDGE_KEY = Symbol.for("pi-web.subagent-bridge.v1");
+const BRIDGE_KEY = Symbol.for("pi-web.subagent-bridge.v2");
 const TOOL = "subagent";
+const RESULT = "get_subagent_result";
+const ABORT = "abort_subagent";
 const CLI = fileURLToPath(new URL("./pi-agent.mjs", import.meta.url));
 const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-interface BridgeRun { run: { sessionId: string; profile: string; description: string; status: string }; details: Record<string, any> }
+interface BridgeRun { run: { sessionId: string; profile: string; description: string; status: string }; details: Record<string, any>; text: string }
 interface Available { profiles: { name: string; description: string; model?: string; thinking?: string; inheritContext: boolean }[]; models: string[] }
 interface Bridge {
-  version: 1;
+  version: 2;
   available(parentSessionId: string): Available | null;
   start(r: { parentSessionId: string; parentToolCallId: string; profile: string; task: string; description: string; model?: string; thinking?: string }): Promise<BridgeRun>;
   resume(r: { parentSessionId: string; parentToolCallId: string; sessionId: string; task: string }): Promise<BridgeRun>;
-  wait(sessionId: string): Promise<BridgeRun & { text: string }>;
+  result(r: { parentSessionId: string; sessionId: string; waitMs?: number }): Promise<{ text: string; details?: Record<string, any> }>;
+  abort(r: { parentSessionId: string; sessionId: string }): Promise<{ text: string; details: Record<string, any> }>;
 }
 
 function bridge(): Bridge | undefined {
   const b = (globalThis as any)[BRIDGE_KEY];
-  return b?.version === 1 ? b : undefined;
+  return b?.version === 2 ? b : undefined;
 }
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
-const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** One per pi process (lives on the runtime): the socket agy's helper processes connect to. */
 export class SubagentHost {
@@ -57,10 +57,6 @@ export class SubagentHost {
     const token = crypto.randomUUID();
     this.tokens.set(token, piSessionId);
     return [{ name: "pi", command: process.execPath, args: [CLI, "mcp", this.socket], env: [{ name: "PI_AGY_MCP_TOKEN", value: token }] }];
-  }
-
-  waitCommand(ids: string[]): string {
-    return [process.execPath, CLI, "wait", "--socket", this.socket].map(quote).concat(ids).join(" ");
   }
 
   private listen(): void {
@@ -89,9 +85,7 @@ export class SubagentHost {
       if (typeof msg?.mcp === "string" && this.tokens.has(msg.mcp)) {
         piSessionId = this.tokens.get(msg.mcp);
         this.tokens.delete(msg.mcp); // one relay per token: a captured one is useless afterwards
-      }
-      else if (Array.isArray(msg?.wait)) void this.wait(c, msg.wait.map(String));
-      else c.destroy();
+      } else c.destroy();
     });
   }
 
@@ -106,7 +100,7 @@ export class SubagentHost {
       case "tools/list": {
         // shortcut: read when agy starts the server; profile or model changes apply from the next session/resume
         const available = bridge()?.available(piSessionId);
-        return send({ result: { tools: available ? [toolSpec(available)] : [] } });
+        return send({ result: { tools: available ? [toolSpec(available), resultSpec, abortSpec] : [] } });
       }
       case "tools/call":
         return send({ result: await this.call(piSessionId, msg.params ?? {}) });
@@ -118,20 +112,29 @@ export class SubagentHost {
   private async call(parentSessionId: string, params: any): Promise<object> {
     const reply = (text: string, isError = false) => ({ content: [{ type: "text", text }], isError });
     const b = bridge();
-    if (params.name !== TOOL) return reply(`Unknown tool: ${params.name}`, true);
+    const { name } = params;
+    if (name !== TOOL && name !== RESULT && name !== ABORT) return reply(`Unknown tool: ${name}`, true);
     if (!b) return reply("Pi Web sub-agents are not available here.", true);
     const args = params.arguments ?? {};
-    const meta = params._meta ?? {};
-    const acp = this.sessions.get(meta["antigravity.google/root_conversation_id"] ?? meta["antigravity.google/conversation_id"]);
-    // agy announces the call (tool_call, permission) before it reaches us, one call at a time:
-    // that card is the parent tool call the child links back to
-    const card = acp && [...acp.tools.values()].reverse().find((t) => isSubagentTool(t.name) && !t.subagent && !isTerminal(t));
-    const parentToolCallId = card?.id ?? `agy-${crypto.randomUUID()}`;
-    const prompt = str(args.prompt);
-    const resume = str(args.resume);
-    if (!prompt) return reply("prompt is required.", true);
-    if (resume && (args.model || args.thinking)) return reply("resume keeps the agent's model and thinking; omit model and thinking, or start a new agent.", true);
     try {
+      if (name === RESULT || name === ABORT) {
+        const sessionId = str(args.agent_id);
+        if (!sessionId) return reply("agent_id is required.", true);
+        const request = { parentSessionId, sessionId };
+        const result = name === ABORT ? await b.abort(request)
+          : await b.result(args.wait === true ? { ...request, waitMs: 120_000 } : request);
+        return reply(result.text);
+      }
+
+      const prompt = str(args.prompt);
+      const resume = str(args.resume);
+      if (!prompt) return reply("prompt is required.", true);
+      if (resume && (args.model || args.thinking)) return reply("resume keeps the agent's model and thinking; omit model and thinking, or start a new agent.", true);
+      const meta = params._meta ?? {};
+      const acp = this.sessions.get(meta["antigravity.google/root_conversation_id"] ?? meta["antigravity.google/conversation_id"]);
+      // agy announces the card before it calls MCP, one call at a time.
+      const card = acp && [...acp.tools.values()].reverse().find((t) => isSubagentTool(t.name) && !t.subagent && !isTerminal(t));
+      const parentToolCallId = card?.id ?? `agy-${crypto.randomUUID()}`;
       const started = resume
         ? await b.resume({ parentSessionId, parentToolCallId, sessionId: resume, task: prompt })
         : await b.start({
@@ -146,33 +149,33 @@ export class SubagentHost {
       if (card) card.subagent = started.details;
       const id = started.run.sessionId;
       return reply([
-        `Started pi agent ${id}.`,
-        "To get its report, run this shell command in the background. It prints the report and exits when the agent finishes (often several minutes), and you are notified then:",
-        this.waitCommand([id]),
-        `To wait for several agents, put all their ids at the end of one such command. To follow up after it finishes, call ${TOOL} again with resume: "${id}".`,
+        started.text,
+        `Agent ID: ${id}`,
+        "Pi Web automatically delivers background completion reports as messages, even across turns. Do not wait, poll, or run commands for the agent. Continue other work or end this turn.",
+        "Never redo delegated work yourself. If you need to take over, call abort_subagent and confirm the agent has stopped before doing the work.",
+        `To continue the agent later, call ${TOOL} with resume: "${id}".`,
       ].join("\n"));
     } catch (err) {
       return reply(err instanceof Error ? err.message : String(err), true);
     }
   }
-
-  private async wait(c: net.Socket, ids: string[]): Promise<void> {
-    const b = bridge();
-    let ok = !!b;
-    const parts = b
-      ? await Promise.all(ids.map(async (id) => {
-        try {
-          const { run, text } = await b.wait(id);
-          return `## pi agent ${id} (${run.profile}: ${run.description}): ${run.status}\n\n${text}\n\n[To follow up, call ${TOOL} with resume: "${id}"]`;
-        } catch (err) {
-          ok = false;
-          return `## pi agent ${id}\n\n${err instanceof Error ? err.message : String(err)}`;
-        }
-      }))
-      : ["Pi Web sub-agents are not available in this process."];
-    if (!c.destroyed) c.end(JSON.stringify({ ok, text: parts.join("\n\n") }) + "\n");
-  }
 }
+
+const agentId = { type: "string", description: "ID of the pi subagent." };
+const resultSpec = {
+  name: RESULT,
+  description: "Pi Web delivers reports automatically. Use this only to read the full text of a truncated report or check status; do not poll.",
+  inputSchema: {
+    type: "object",
+    properties: { agent_id: agentId, wait: { type: "boolean", description: "If true, wait up to 120 seconds for a result; otherwise return immediately." } },
+    required: ["agent_id"],
+  },
+};
+const abortSpec = {
+  name: ABORT,
+  description: "Request that a pi subagent stop. Confirm it has stopped before taking over its work.",
+  inputSchema: { type: "object", properties: { agent_id: agentId }, required: ["agent_id"] },
+};
 
 function toolSpec(a: Available): object {
   const types = a.profiles.map((p) => {
@@ -185,8 +188,8 @@ function toolSpec(a: Available): object {
     description: [
       "Delegate a task to a pi agent: a separate pi session, inspectable by the user, that can use another model (Claude, GPT, ...).",
       "Only call this when the user explicitly asks for a pi agent or a model from pi. Never delegate on your own; a request for a subagent that does not mention pi is not for this tool.",
-      "It returns at once with the agent's id and a shell command; run that command in the background to receive the report when the agent finishes.",
-      "To give a finished agent a follow-up task, call this again with resume set to its id.",
+      "It returns the agent ID; Pi Web delivers the report automatically when the agent finishes.",
+      "Pi Web's \"Agent resume\" means calling this tool with resume set to the agent ID.",
       "",
       "Agent types:",
       ...types,

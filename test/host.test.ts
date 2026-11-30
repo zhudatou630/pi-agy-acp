@@ -75,6 +75,53 @@ test("a subagent whose profile loads no extensions answers from throwaway sessio
   assert.equal(promptSid(), parentAcp);
 });
 
+const subagentNotification = {
+  customType: "pi-web:subagent-notification",
+  content: "Subagent completed: the tests pass.",
+  display: true,
+};
+
+function assertNotificationPrompt(sid: string, from: number) {
+  const fresh = env.prompts().slice(from);
+  const matches = fresh.filter((p) => JSON.stringify(p.params.prompt).includes(subagentNotification.content));
+  assert.deepEqual(matches.map((p) => [p.params.sessionId, p.params.prompt]), [
+    [sid, [{ type: "text", text: subagentNotification.content }]],
+  ], "the report goes to the parent's ACP session exactly once");
+}
+
+test("a pi-web subagent notification opens a new reply in an idle parent", async () => {
+  const { session } = await createSession(env);
+  await session.prompt("parent delegates work");
+  const sid = promptSid();
+  const from = env.prompts().length;
+  assert.equal(session.isStreaming, false);
+  await session.sendCustomMessage(subagentNotification, { deliverAs: "followUp", triggerTurn: true });
+  assert.match(lastText(session), /Subagent completed: the tests pass\./);
+  await session.prompt("next parent message");
+  assertNotificationPrompt(sid, from);
+});
+
+test("a pi-web subagent notification steers an ongoing parent reply at a tool boundary", async () => {
+  const { session } = await createSession(env);
+  const from = env.prompts().length;
+  let delivery: Promise<void> | undefined;
+  const unsubscribe = session.subscribe((event: any) => {
+    if (event.type === "tool_execution_start" && event.toolCallId === "notify_boundary") {
+      assert.equal(session.isStreaming, true);
+      delivery = session.sendCustomMessage(subagentNotification, { deliverAs: "steer", triggerTurn: true });
+    }
+  });
+  try {
+    await session.prompt("SCRIPT:subagentnotify");
+    assert.ok(delivery, "pi-web sent the notification during the reply");
+    await delivery;
+    assert.equal(lastText(session), `steer-received:${subagentNotification.content}`);
+    assertNotificationPrompt(env.prompts()[from].params.sessionId, from);
+  } finally {
+    unsubscribe();
+  }
+});
+
 test("a side chat sends its parent's session id and still gets its own ACP session", async () => {
   const main = await createSession(env);
   await main.session.prompt("main one");

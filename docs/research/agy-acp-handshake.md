@@ -160,4 +160,4 @@ prompt 里放 `{"type":"image","mimeType":"image/png","data":"<base64>"}`，模�
 - **一次 MCP 调用最多 180 秒**：到时 agy 发 `notifications/cancelled`（`reason: "context deadline exceeded"`），工具记为 failed。每 20 秒发一次 `notifications/progress` 不续期；在 mcpServers 条目上加 `timeoutSeconds`、`timeout`（数字或 `"600s"`）、`_meta` 里的同名字段都无效。
 - 发 `notifications/tools/list_changed` 后 agy 立即重新 `tools/list`。
 - agy 把工具 schema 缓存在 `~/.gemini/antigravity-cli/mcp/<server>/<tool>.json`（agy 自己写的，插件不碰）。
-- 对比：`run_command` 跑 `sleep 300 && echo …`，agy 自己填 `WaitMsBeforeAsync: 500`、`NotificationTimeoutSeconds: 330`，回一句“完成后会通知我”；300 秒后命令 completed，agy 不经 prompt 醒来，直接报出输出（没有再调工具）。所以长时间的等待交给后台命令，不放在 MCP 调用里。
+- 对比：`run_command` 跑 `sleep 300 && echo …`，agy 自己填 `WaitMsBeforeAsync: 500`、`NotificationTimeoutSeconds: 330`，回一句“完成后会通知我”；300 秒后命令 completed，agy 不经 prompt 醒来，直接报出输出（没有再调工具）。
