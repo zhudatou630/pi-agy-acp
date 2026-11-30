@@ -28,7 +28,7 @@ pi 扩展包：把官方 Antigravity CLI 的 `agy acp` 接成 pi 的 provider `a
 
 - 权限完全放行：权限请求自动回复 `allow_once`；维护类的临时会话、以及用户已按停止的回合则拒绝。agy 的 `interaction_*` 提问仍然询问用户。
 - 发给 agy 的只有用户输入、图片、pi-web 子代理的完成通知、其他模型插话的简短说明、必要时带标记的历史转录、只读会话的一行说明，以及压缩时代发的 `/compact`。不发送 pi 的 system prompt、工具清单或 skills。允许委派的 pi-web 会话会挂一个仅提供子代理工具的 MCP server。
-- pi-web 子代理（design 3.14）：只认 v2 桥。MCP 提供 `subagent`（发起和 `resume`）、`get_subagent_result` 和 `abort_subagent`；执行和完成通知由 pi-web 管理，插件不自行推送，agy 不用命令等待或轮询。父会话按 Stop 不停子代理，宿主暂停投递直到用户下一次发消息；子代理会话不挂 MCP。
+- pi-web 子代理（design 3.14）：只认 v2 桥。MCP 工具对齐原生的 `Agent`、`get_subagent_result`、`steer_subagent`、`abort_subagent`。只在用户明确要求时委派，`Agent` 只能后台运行，读取结果的等待上限为 170 秒。执行和完成通知由 pi-web 管理，agy 不用命令等待或轮询。父会话按 Stop 不停子代理，宿主暂停投递直到用户下一次发消息；子代理会话不挂 MCP。
 - agy 执行过的操作用隐藏的镜像工具（`agy_*`）展示，镜像工具只等待 ACP 的结果，绝不重新执行。
 - 不把 agy 的 slash 命令注册到 pi，不提供 agy mode 切换；管理命令只有 `/agy`。
 - 压缩不取消 pi 自己的流程：pi 的 `/compact` 先让 agy 压缩再照常做摘要，`/agy compact` 只压缩 agy。

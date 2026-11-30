@@ -10,20 +10,23 @@ import type { AcpSession } from "./runtime.ts";
 
 /** pi-web's host bridge (lib/subagent-bridge.ts there). Absent in the pi TUI. */
 const BRIDGE_KEY = Symbol.for("pi-web.subagent-bridge.v2");
-const TOOL = "subagent";
+const TOOL = "Agent";
 const RESULT = "get_subagent_result";
+const STEER = "steer_subagent";
 const ABORT = "abort_subagent";
 const CLI = fileURLToPath(new URL("./pi-agent.mjs", import.meta.url));
-const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const DEFAULT_WAIT_MS = 120_000;
+const MAX_WAIT_MS = 170_000; // agy's MCP deadline is 180 seconds
 
 interface BridgeRun { run: { sessionId: string; profile: string; description: string; status: string }; details: Record<string, any>; text: string }
 interface Available { profiles: { name: string; description: string; model?: string; thinking?: string; inheritContext: boolean }[]; models: string[] }
 interface Bridge {
   version: 2;
   available(parentSessionId: string): Available | null;
-  start(r: { parentSessionId: string; parentToolCallId: string; profile: string; task: string; description: string; model?: string; thinking?: string }): Promise<BridgeRun>;
-  resume(r: { parentSessionId: string; parentToolCallId: string; sessionId: string; task: string }): Promise<BridgeRun>;
+  start(r: { parentSessionId: string; parentToolCallId: string; profile: string; task: string; description: string; model?: string; thinking?: string; inputFiles?: string[]; isolation?: "worktree" }): Promise<BridgeRun>;
+  resume(r: { parentSessionId: string; parentToolCallId: string; sessionId: string; task: string; description?: string }): Promise<BridgeRun>;
   result(r: { parentSessionId: string; sessionId: string; waitMs?: number }): Promise<{ text: string; details?: Record<string, any> }>;
+  steer(r: { parentSessionId: string; sessionId: string; message: string }): Promise<{ text: string }>;
   abort(r: { parentSessionId: string; sessionId: string }): Promise<{ text: string; details: Record<string, any> }>;
 }
 
@@ -100,7 +103,7 @@ export class SubagentHost {
       case "tools/list": {
         // shortcut: read when agy starts the server; profile or model changes apply from the next session/resume
         const available = bridge()?.available(piSessionId);
-        return send({ result: { tools: available ? [toolSpec(available), resultSpec, abortSpec] : [] } });
+        return send({ result: { tools: available ? [toolSpec(available), resultSpec, steerSpec, abortSpec] : [] } });
       }
       case "tools/call":
         return send({ result: await this.call(piSessionId, msg.params ?? {}) });
@@ -113,39 +116,65 @@ export class SubagentHost {
     const reply = (text: string, isError = false) => ({ content: [{ type: "text", text }], isError });
     const b = bridge();
     const { name } = params;
-    if (name !== TOOL && name !== RESULT && name !== ABORT) return reply(`Unknown tool: ${name}`, true);
+    if (name !== TOOL && name !== RESULT && name !== STEER && name !== ABORT) return reply(`Unknown tool: ${name}`, true);
     if (!b) return reply("Pi Web sub-agents are not available here.", true);
     const args = params.arguments ?? {};
     try {
-      if (name === RESULT || name === ABORT) {
+      if (name !== TOOL) {
         const sessionId = str(args.agent_id);
         if (!sessionId) return reply("agent_id is required.", true);
         const request = { parentSessionId, sessionId };
-        const result = name === ABORT ? await b.abort(request)
-          : await b.result(args.wait === true ? { ...request, waitMs: 120_000 } : request);
-        return reply(result.text);
+        if (name === ABORT) return reply((await b.abort(request)).text);
+        if (name === STEER) {
+          const { message } = args;
+          if (typeof message !== "string" || !message.trim()) return reply("Steering message is required", true);
+          return reply((await b.steer({ ...request, message })).text);
+        }
+        const timeoutMs = args.timeout_ms === undefined ? DEFAULT_WAIT_MS : args.timeout_ms;
+        if (!Number.isFinite(timeoutMs) || timeoutMs < 1) return reply("timeout_ms must be a number of at least 1.", true);
+        const { text, details } = await b.result(args.wait === true ? { ...request, waitMs: Math.min(timeoutMs, MAX_WAIT_MS) } : request);
+        return reply(text, details?.status === "failed");
       }
 
       const prompt = str(args.prompt);
       const resume = str(args.resume);
+      const description = str(args.description);
+      const inputFiles = args.input_files;
       if (!prompt) return reply("prompt is required.", true);
-      if (resume && (args.model || args.thinking)) return reply("resume keeps the agent's model and thinking; omit model and thinking, or start a new agent.", true);
+      if (resume && (args.model || args.thinking)) return reply("resume keeps the subagent's model and thinking level; omit model/thinking, or start a new subagent to change them.", true);
+      if (inputFiles !== undefined && (!Array.isArray(inputFiles) || inputFiles.some((file: unknown) => typeof file !== "string"))) {
+        return reply("input_files must be an array of strings.", true);
+      }
+      if (resume) {
+        const unsupported = [inputFiles?.length && "input_files", args.isolation && "isolation"].filter(Boolean);
+        if (unsupported.length) return reply(`resume cannot override create-only options: ${unsupported.join(", ")}. Omit them, or start a new subagent.`, true);
+      }
       const meta = params._meta ?? {};
       const acp = this.sessions.get(meta["antigravity.google/root_conversation_id"] ?? meta["antigravity.google/conversation_id"]);
       // agy announces the card before it calls MCP, one call at a time.
       const card = acp && [...acp.tools.values()].reverse().find((t) => isSubagentTool(t.name) && !t.subagent && !isTerminal(t));
       const parentToolCallId = card?.id ?? `agy-${crypto.randomUUID()}`;
-      const started = resume
-        ? await b.resume({ parentSessionId, parentToolCallId, sessionId: resume, task: prompt })
-        : await b.start({
-          parentSessionId,
-          parentToolCallId,
-          profile: str(args.subagent_type) ?? "general-purpose",
-          task: prompt,
-          description: str(args.description) ?? "",
+      const request = { parentSessionId, parentToolCallId, task: prompt };
+      let started: BridgeRun;
+      if (resume) {
+        started = await b.resume({ ...request, sessionId: resume, ...(description ? { description } : {}) });
+      } else {
+        let profile = str(args.subagent_type);
+        if (!profile) {
+          const names = b.available(parentSessionId)?.profiles.map((p) => p.name) ?? [];
+          profile = names.find((name) => name.toLowerCase() === "general-purpose");
+          if (!profile) return reply(`subagent_type is required: general-purpose is disabled. Available types: ${names.join(", ") || "none"}.`, true);
+        }
+        started = await b.start({
+          ...request,
+          profile,
+          description: description ?? "",
+          ...(inputFiles ? { inputFiles } : {}),
+          ...(args.isolation === "worktree" ? { isolation: "worktree" } : {}),
           ...(str(args.model) ? { model: str(args.model) } : {}),
           ...(str(args.thinking) ? { thinking: str(args.thinking) } : {}),
         });
+      }
       if (card) card.subagent = started.details;
       const id = started.run.sessionId;
       if (started.run.status === "failed") return reply(started.text, true); // nothing will be delivered
@@ -162,19 +191,37 @@ export class SubagentHost {
   }
 }
 
-const agentId = { type: "string", description: "ID of the pi subagent." };
+const agentId = { type: "string", description: "Subagent session ID." };
 const resultSpec = {
   name: RESULT,
-  description: "Pi Web delivers reports automatically. Use this only to read the full text of a truncated report or check status; do not poll.",
+  description: "Retrieve a subagent's result, e.g. to re-read an earlier one. Unread background results are delivered automatically. wait=true joins within this run. timeout_ms bounds the entire lookup and wait; it does not stop the child. Do not poll.",
   inputSchema: {
     type: "object",
-    properties: { agent_id: agentId, wait: { type: "boolean", description: "If true, wait up to 120 seconds for a result; otherwise return immediately." } },
+    properties: {
+      agent_id: agentId,
+      wait: { type: "boolean", description: "Wait until the subagent finishes." },
+      // Accept larger values in the schema so the relay can cap them instead of rejecting them.
+      timeout_ms: {
+        type: "number",
+        minimum: 1,
+        description: `Maximum wait in milliseconds. Default: ${DEFAULT_WAIT_MS}; values above ${MAX_WAIT_MS} are capped. A timeout does not stop the subagent.`,
+      },
+    },
     required: ["agent_id"],
+  },
+};
+const steerSpec = {
+  name: STEER,
+  description: "Send a steering message to a currently running subagent session.",
+  inputSchema: {
+    type: "object",
+    properties: { agent_id: agentId, message: { type: "string", description: "Instruction to inject after the current tool execution." } },
+    required: ["agent_id", "message"],
   },
 };
 const abortSpec = {
   name: ABORT,
-  description: "Request that a pi subagent stop. Confirm it has stopped before taking over its work.",
+  description: "Stop a queued or running subagent you delegated whose task became obsolete or is going wrong. Its transcript stays readable and resumable.",
   inputSchema: { type: "object", properties: { agent_id: agentId }, required: ["agent_id"] },
 };
 
@@ -187,23 +234,24 @@ function toolSpec(a: Available): object {
   return {
     name: TOOL,
     description: [
-      "Delegate a task to a pi agent: a separate pi session, inspectable by the user, that can use another model (Claude, GPT, ...).",
+      "Delegate a focused task to a configured subagent. Each subagent runs as a full, inspectable Pi session.",
+      "The agy MCP call is limited to 180 seconds, so Agent only runs in the background: the call returns immediately, and unread results reach the parent automatically between turns or in an idle follow-up.",
       "Only call this when the user explicitly asks for a pi agent or a model from pi. Never delegate on your own; a request for a subagent that does not mention pi is not for this tool.",
-      "It returns the agent ID; Pi Web delivers the report automatically when the agent finishes.",
-      "Pi Web's \"Agent resume\" means calling this tool with resume set to the agent ID.",
       "",
-      "Agent types:",
+      "Available agent types:",
       ...types,
     ].join("\n"),
     inputSchema: {
       type: "object",
       properties: {
-        prompt: { type: "string", description: "The complete task. Unless the type sees this conversation, include the goal, file paths and what to focus on." },
-        description: { type: "string", description: "Short label shown to the user." },
-        subagent_type: { type: "string", enum: names, description: `Agent type. ${names.includes("general-purpose") ? "Default: general-purpose." : "Required."}` },
-        model: { type: "string", ...(a.models.length ? { enum: a.models } : {}), description: "Pass only when the user names a model; otherwise the type's default is used. New agents only." },
-        thinking: { type: "string", enum: THINKING, description: "Pass only when the user names a thinking level. New agents only." },
-        resume: { type: "string", description: "Id of a finished agent to continue with a new prompt. It keeps its model and settings." },
+        subagent_type: { type: "string", description: `Configured agent profile. Available types: ${names.join(", ")}. ${names.some((name) => name.toLowerCase() === "general-purpose") ? "Default: general-purpose." : "Required: general-purpose is disabled."}` },
+        prompt: { type: "string", description: "The complete task for the subagent." },
+        resume: { type: "string", description: "Existing subagent session ID to continue. Keeps its model, thinking, tools, context, isolation and turn limit; omit create-only options." },
+        input_files: { type: "array", items: { type: "string" }, maxItems: 8, description: "UTF-8 text files under the session cwd to include with a new task; their total size is limited to about a quarter of the subagent model's context window. With resume, omit or pass []." },
+        description: { type: "string", description: "Short activity label shown in the UI." },
+        model: { type: "string", description: `Exact provider/modelId${a.models.length ? ` from: ${a.models.join(", ")}` : ""}. Omit to use the profile's default model; pass only when the user asks for a model. New sessions only; omit with resume.` },
+        thinking: { type: "string", description: "Thinking level: off, minimal, low, medium, high, xhigh, or max. Omit to use the profile's default thinking; pass only when the user asks for a level. New sessions only; omit with resume." },
+        isolation: { type: "string", description: 'Run a new subagent in an isolated git worktree copy with "worktree". With resume, omit or pass an empty string to keep existing isolation.' },
       },
       required: ["prompt"],
     },

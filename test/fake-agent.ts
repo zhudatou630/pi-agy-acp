@@ -336,20 +336,37 @@ function serve() {
         const list = await mcp.request("tools/list", {});
         if (LOG) fs.appendFileSync(LOG, JSON.stringify({ mcpTools: list.tools }) + "\n");
         const agent_id = "child-1";
-        const calls = /SCRIPT:subagent tools/.test(text) ? [
-          { id: "call_result", name: "get_subagent_result", args: { agent_id } },
+        const resume = { prompt: "and now the tests", resume: agent_id };
+        const scenario = /SCRIPT:subagent (\w+)/.exec(text)?.[1];
+        const calls = scenario === "tools" ? [
+          { id: "call_result", name: "get_subagent_result", args: { agent_id, timeout_ms: 100 } },
           { id: "call_wait_result", name: "get_subagent_result", args: { agent_id, wait: true } },
+          { id: "call_short_result", name: "get_subagent_result", args: { agent_id, wait: true, timeout_ms: 500 } },
+          { id: "call_capped_result", name: "get_subagent_result", args: { agent_id, wait: true, timeout_ms: 180_000 } },
+          { id: "call_invalid_timeout", name: "get_subagent_result", args: { agent_id, wait: true, timeout_ms: 0 } },
+          { id: "call_failed_result", name: "get_subagent_result", args: { agent_id: "failed" } },
+          { id: "call_steer", name: "steer_subagent", args: { agent_id, message: "Check the tests too" } },
+          { id: "call_steer_finished", name: "steer_subagent", args: { agent_id: "finished", message: "Check the tests too" } },
+          { id: "call_empty_steer", name: "steer_subagent", args: { agent_id, message: " " } },
           { id: "call_abort", name: "abort_subagent", args: { agent_id } },
           { id: "call_foreign", name: "abort_subagent", args: { agent_id: "foreign" } },
+        ] : scenario === "invalid" ? [
+          { id: "call_resume_model", name: "Agent", args: { ...resume, model: "claude/opus" } },
+          { id: "call_resume_thinking", name: "Agent", args: { ...resume, thinking: "high" } },
+          { id: "call_resume_files", name: "Agent", args: { ...resume, input_files: ["a.ts"] } },
+          { id: "call_resume_isolation", name: "Agent", args: { ...resume, isolation: "worktree" } },
+          { id: "call_resume_both", name: "Agent", args: { ...resume, input_files: ["a.ts"], isolation: "worktree" } },
+          { id: "call_no_profile", name: "Agent", args: { prompt: "review a.ts" } },
+          { id: "call_invalid_files", name: "Agent", args: { prompt: "review a.ts", subagent_type: "explore", input_files: [42] } },
         ] : [{
-          id: "call_sub", name: "subagent",
-          args: /SCRIPT:subagent resume/.test(text)
-            ? { prompt: "and now the tests", resume: agent_id }
-            : { prompt: "review a.ts", description: "review a.ts", subagent_type: "explore", model: "claude/opus" },
+          id: "call_sub", name: "Agent",
+          args: scenario === "resume"
+            ? { ...resume, description: "review tests", input_files: [], isolation: "" }
+            : { prompt: "review a.ts", description: "review a.ts", subagent_type: "explore", model: "claude/opus", input_files: ["a.ts", "notes.txt"], isolation: "worktree" },
         }];
         const meta = { "antigravity.google/conversation_id": sessionId, "antigravity.google/root_conversation_id": sessionId };
         for (const { id, name, args } of calls) {
-          const toolName = name === "subagent" ? "mcp_pi_9f9e3b21_subagent" : `mcp_pi_${name}`;
+          const toolName = name === "Agent" ? "mcp_pi_9f9e3b21_Agent" : `mcp_pi_${name}`;
           const call = { toolCallId: id, name: toolName, kind: "other", title: `Run ${toolName}`, rawInput: { ...args, toolSummary: "Ask a pi agent" } };
           u({ sessionUpdate: "tool_call", ...call, status: "in_progress" });
           u({ sessionUpdate: "tool_call_update", ...call, status: "pending" });

@@ -356,11 +356,13 @@ pi 的压缩只缩短 pi 自己的历史。锚点还在时 ACP 会话继续用�
 agy 按用户要求调用 pi-web 的子代理。父会话的委派卡片可以点进子会话，右上角 Agents 列表也能看到子代理。
 
 - **由 pi-web 运行**：只认 `globalThis[Symbol.for("pi-web.subagent-bridge.v2")]`（`version: 2`）。profile、模型范围、子会话和 Agents 列表都由宿主管理。桥的可用范围与宿主的 `Agent` 工具一致（项目开着子代理、有启用的 profile、不是仅聊天、本身不是子代理；只读预设不关 `Agent`），另排除 side chat。没有 v2 桥（包括 pi TUI 和只有 v1 的旧版 pi-web）或桥说不可用时，`mcpServers` 为 `[]`。
-- **MCP 中继**：插件在 `session/new`、`session/resume` 时传一个 stdio MCP server `pi`；`src/pi-agent.mjs` 只负责经 Unix socket 中继，连接使用绑定父 pi 会话的一次性 token。只提供三个工具：
-  - `subagent`：用 `prompt`、`description`、`subagent_type`、`model`、`thinking` 发起，或用 `resume`（子代理 id）加 `prompt` 继续。立即返回宿主文字和子代理 id。agy 可以继续别的工作或结束本轮，不必等待、轮询或运行命令，也不要重做已委派的工作；要接手，先确认子代理已停止。
-  - `get_subagent_result`：用 `agent_id` 读被截断报告的全文或查状态，不用于轮询。只有终态才消费结果。可选的 `wait: true` 最多等 120 秒，仍在运行时返回状态（agy 的 MCP 调用上限是 180 秒）。
-  - `abort_subagent`：用 `agent_id` 请求停止，区分已经结束、已请求停止但仍在运行、已停止。后两个工具都通过 token 确定父会话，无权查询或停止不属于该父会话的子代理。
-- **卡片**：只有 `subagent` 的发起和恢复会链接到子会话。agy 在 MCP 调用前发工具卡和权限请求，工具名为 `mcp_pi_subagent`，或在 server 名后带十六进制哈希。插件把卡片 id 传给宿主作父工具调用，把返回的 `kind: "pi-web-subagent"` details 放进镜像结果。
+- **MCP 中继**：插件在 `session/new`、`session/resume` 时传一个 stdio MCP server `pi`；`src/pi-agent.mjs` 只负责经 Unix socket 中继，连接使用绑定父 pi 会话的一次性 token。四个工具的名称、参数和语义对齐 pi-web 原生工具，差异见下：
+  - `Agent`：接受 `subagent_type`、`prompt`（必填）、`resume`、`input_files`、`description`、`model`、`thinking`、`isolation`。新建时可附文本文件或使用 `isolation: "worktree"`；恢复时可用非空 `description` 更新标题，但不能指定模型、思考档位、非空文件列表或隔离方式。
+  - `get_subagent_result`（`agent_id`、`wait`、`timeout_ms`）：读结果或查状态，不用于轮询。只消费终态结果；等待超时不会停止子代理。
+  - `steer_subagent`（`agent_id`、`message`）：向正在运行的子代理补充指令。
+  - `abort_subagent`（`agent_id`）：停止排队或运行中的子代理，保留记录以便查看或恢复。查询、补充指令和停止都由宿主按 token 绑定的父会话校验归属。
+- **agy 的差异**：MCP 调用最多 180 秒，`Agent` 只能后台运行，不提供 `run_in_background` 或 `timeout_ms`。`get_subagent_result` 在 `wait: true` 时默认等 120 秒，超过 170 秒的值截断为 170 秒。只在用户明确要求用 pi 子代理或 pi 模型时委派。委派后不必等待、轮询或执行命令，更不要重做已委派的工作；要接手，先用 `abort_subagent` 并确认已停止。
+- **卡片**：只有 `Agent` 的发起和恢复会链接到子会话。agy 在 MCP 调用前发工具卡和权限请求，工具名为 `mcp_pi_Agent` 或 `mcp_pi_<hex>_Agent`。插件把卡片 id 传给宿主作父工具调用，把返回的 `kind: "pi-web-subagent"` details 放进镜像结果。
 - **结果投递**：pi-web 的 wave 自动把完成通知作为 `pi-web:subagent-notification` 自定义消息投递给父会话，跨回合也会送达。空闲时用 follow-up 开新一轮，运行中用 steer。pi 把通知转成用户文本，provider 按普通消息发给 agy，不加特判。`agy-wake` 只用于显示 agy 自己的后台汇报，仍由 `context` 钩子过滤。
 - **停止**：遵守 pi-web 原生规则。父会话按 Stop 不停子代理，只暂停通知投递，直到用户下一次发消息。要停子代理，用 `abort_subagent` 或点进子会话停止。
 - **限制**：工具列表在 agy 启动 MCP server 时读一次，profile 或模型的改动要等下次新开或恢复 ACP 会话才生效；同一个 agy 进程里多次 resume 同一会话时，旧的 MCP server 要等 agy 退出才结束。
@@ -413,7 +415,7 @@ replay 上限（6 万字符）、空闲退出（30 分钟）、卡死保护（10
 | 单元 | JSON-RPC 分帧和双向请求；ACP 事件 → pi 事件，包括 index 配对和唯一的终止事件；diff 生成；锚点匹配和 delivered 去重；replay 截断；权限选项映射 |
 | 集成（provider + 假 agent） | 文本和思考流；tool → toolUse → 镜像 resolve → 续接；静默 25 ms、总计最多 150 ms 的并行合批；权限的允许、拒绝、超时、无 UI；取消；steer 不重发；进程重启后 resume 并重新设置配置；list 里没有该会话时 replay；未登录提示；崩溃不自动重发；进程组清理后不留孙子进程 |
 | pi SDK 端到端 | 用 `createAgentSessionServices` 在进程内跑真实的 agent loop：验证镜像工具对模型隐藏但可以执行、toolResult 续接、fork 后新建 ACP 会话、压缩后保留 ACP 会话、responseId 能保存到下一轮 |
-| 子代理（`test/subagents.test.ts`） | 假 agy 按真实顺序走 MCP：tool_call、权限、tools/call；假 v2 桥验证三个工具的父会话归属和卡片链接；不允许委派或只有 v1 桥时不挂 MCP |
+| 子代理（`test/subagents.test.ts`） | 假 agy 按真实顺序走 MCP：tool_call、权限、tools/call；假 v2 桥验证四个工具的参数、父会话归属和卡片链接；不允许委派或只有 v1 桥时不挂 MCP |
 | 宿主行为（`test/host.test.ts`） | pi-web 的做法照搬到 SDK 上：子代理共用父会话的 ModelRuntime、完成通知在父会话空闲和运行中各只发一次、自动命名的临时 Agent、只读工具集、压缩钩子、`/agy compact` |
 | 实录回放（`test/fixtures/`） | 真实 agy 抓包里的一段（后台命令结束后 agy 自己读、写、跑命令）由假 agent 按原顺序重放，停顿按比例缩短 |
 | 真机冒烟（手动，`npm run smoke`） | 真实的 agy，flash + low：一次带工具的对话；重启后 resume；图片；`/agy compact` 后上下文下降；取消；steer |
@@ -484,7 +486,7 @@ pi-web 已经把 `<来源>_bash/read/edit/write` 这类镜像工具显示成对�
 | 只读会话的一行说明 | 已实现 | host.test.ts |
 | 压缩：钩子先发 agy 的 `/compact`；`/agy compact` | 已实现 | host.test.ts（含：停止后压缩仍拒绝迟到的权限请求；回复没消费完时不压缩）；真实 agy 1.5.17：压缩后下一轮上下文占用下降，之前的内容还记得 |
 | 截断或被拒的摘要不保存 | 已实现 | tree.test.ts |
-| pi-web 子代理（MCP 发起、读取、停止；宿主推送） | 已实现 | subagents.test.ts 验证 v2 MCP 契约；host.test.ts 用真实 SDK 验证空闲和运行中的通知投递 |
+| pi-web 子代理（MCP 发起、读取、补充指令、停止；宿主推送） | 已实现 | subagents.test.ts 验证 v2 MCP 契约；host.test.ts 用真实 SDK 验证空闲和运行中的通知投递 |
 
 与设计的偏差：
 

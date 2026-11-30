@@ -29,11 +29,17 @@ const bridge = globals[bridgeKey] = {
   },
   resume: async (request: any) => {
     calls.push({ method: "resume", request });
-    return started("review a.ts", resumeText);
+    return started(request.description ?? "review a.ts", resumeText);
   },
   result: async (request: any) => {
     calls.push({ method: "result", request });
+    if (request.sessionId === "failed") return { text: "Subagent failed", details: { ...details, status: "failed" } };
     return { text: request.waitMs ? "report of child-1: looks fine" : "Subagent child-1 is still running", details };
+  },
+  steer: async (request: any) => {
+    calls.push({ method: "steer", request });
+    if (request.sessionId === "finished") throw new Error("Subagent already finished");
+    return { text: `Steering message sent to ${request.sessionId}.` };
   },
   abort: async (request: any) => {
     calls.push({ method: "abort", request });
@@ -69,17 +75,22 @@ test("agy starts a pi-web subagent through its MCP tool", async () => {
 
   assert.deepEqual(news(from).map((f) => f.params.mcpServers[0]?.name).filter(Boolean), ["pi"], "only the chat's session gets it, not the catalog probe");
   const tools = env.frames().findLast((f) => f.mcpTools).mcpTools;
-  assert.deepEqual(tools.map((t: any) => t.name), ["subagent", "get_subagent_result", "abort_subagent"]);
+  assert.deepEqual(tools.map((t: any) => t.name), ["Agent", "get_subagent_result", "steer_subagent", "abort_subagent"]);
   assert.match(tools[0].description, /Only call this when the user explicitly asks/);
-  assert.match(tools[0].description, /Agent resume/);
-  assert.deepEqual(tools[0].inputSchema.properties.subagent_type.enum, ["explore"]);
-  assert.deepEqual(tools[0].inputSchema.properties.model.enum, ["claude/opus"]);
-  assert.deepEqual(Object.keys(tools[1].inputSchema.properties), ["agent_id", "wait"]);
+  assert.match(tools[0].description, /180 seconds/);
+  assert.deepEqual(tools[0].inputSchema.required, ["prompt"]);
+  assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ["description", "input_files", "isolation", "model", "prompt", "resume", "subagent_type", "thinking"]);
+  assert.match(tools[0].inputSchema.properties.subagent_type.description, /explore/);
+  assert.match(tools[0].inputSchema.properties.model.description, /claude\/opus/);
+  assert.deepEqual(Object.keys(tools[1].inputSchema.properties), ["agent_id", "wait", "timeout_ms"]);
   assert.match(tools[1].description, /do not poll/i);
-  assert.deepEqual(Object.keys(tools[2].inputSchema.properties), ["agent_id"]);
+  assert.deepEqual(Object.keys(tools[2].inputSchema.properties), ["agent_id", "message"]);
+  assert.deepEqual(tools[2].inputSchema.required, ["agent_id", "message"]);
+  assert.deepEqual(Object.keys(tools[3].inputSchema.properties), ["agent_id"]);
 
   assert.deepEqual(calls.findLast((c) => c.method === "start")!.request, {
     parentSessionId: sid, parentToolCallId: "call_sub", profile: "explore", task: "review a.ts", description: "review a.ts", model: "claude/opus",
+    inputFiles: ["a.ts", "notes.txt"], isolation: "worktree",
   });
   const call = session.messages.flatMap((m: any) => (m.role === "assistant" ? m.content : [])).find((c: any) => c.id === "call_sub");
   assert.equal(call.arguments.title, "pi agent: review a.ts");
@@ -100,12 +111,34 @@ test("a follow-up resumes the finished agent and links its own card", async () =
   allowed.add(sid);
   await session.prompt("SCRIPT:subagent resume");
   assert.deepEqual(calls.findLast((c) => c.method === "resume")!.request, {
-    parentSessionId: sid, parentToolCallId: "call_sub", sessionId: "child-1", task: "and now the tests",
+    parentSessionId: sid, parentToolCallId: "call_sub", sessionId: "child-1", task: "and now the tests", description: "review tests",
   });
   assertStarted(session, resumeText);
 });
 
-test("result and abort use the token's parent session and do not link their cards", async () => {
+test("Agent rejects create-only resume options and requires a profile when no default is enabled", async () => {
+  const { session } = await createSession(env);
+  allowed.add(session.sessionManager.getSessionId());
+  const from = calls.length;
+  await session.prompt("SCRIPT:subagent invalid");
+  assert.equal(calls.length, from, "invalid calls never start or resume a child");
+  const modelError = "resume keeps the subagent's model and thinking level; omit model/thinking, or start a new subagent to change them.";
+  const unsupported = (options: string) => `resume cannot override create-only options: ${options}. Omit them, or start a new subagent.`;
+  for (const [id, message] of [
+    ["call_resume_model", modelError],
+    ["call_resume_thinking", modelError],
+    ["call_resume_files", unsupported("input_files")],
+    ["call_resume_isolation", unsupported("isolation")],
+    ["call_resume_both", unsupported("input_files, isolation")],
+    ["call_no_profile", "subagent_type is required: general-purpose is disabled. Available types: explore."],
+    ["call_invalid_files", "input_files must be an array of strings."],
+  ]) {
+    assert.equal(card(session, id).isError, true);
+    assert.equal(card(session, id).content[0].text, message);
+  }
+});
+
+test("result, steer and abort use the token's parent session and do not link their cards", async () => {
   const { session } = await createSession(env);
   const parentSessionId = session.sessionManager.getSessionId();
   allowed.add(parentSessionId);
@@ -114,20 +147,32 @@ test("result and abort use the token's parent session and do not link their card
   assert.deepEqual(calls.slice(from), [
     { method: "result", request: { parentSessionId, sessionId: "child-1" } },
     { method: "result", request: { parentSessionId, sessionId: "child-1", waitMs: 120_000 } },
+    { method: "result", request: { parentSessionId, sessionId: "child-1", waitMs: 500 } },
+    { method: "result", request: { parentSessionId, sessionId: "child-1", waitMs: 170_000 } },
+    { method: "result", request: { parentSessionId, sessionId: "failed" } },
+    { method: "steer", request: { parentSessionId, sessionId: "child-1", message: "Check the tests too" } },
+    { method: "steer", request: { parentSessionId, sessionId: "finished", message: "Check the tests too" } },
     { method: "abort", request: { parentSessionId, sessionId: "child-1" } },
     { method: "abort", request: { parentSessionId, sessionId: "foreign" } },
   ]);
-  for (const [id, text] of [
+  for (const [id, text, isError = false] of [
     ["call_result", "Subagent child-1 is still running"],
     ["call_wait_result", "report of child-1: looks fine"],
+    ["call_short_result", "report of child-1: looks fine"],
+    ["call_capped_result", "report of child-1: looks fine"],
+    ["call_invalid_timeout", "timeout_ms must be a number of at least 1.", true],
+    ["call_failed_result", "Subagent failed", true],
+    ["call_steer", "Steering message sent to child-1."],
+    ["call_steer_finished", "Subagent already finished", true],
+    ["call_empty_steer", "Steering message is required", true],
     ["call_abort", "Subagent child-1 is already completed"],
-    ["call_foreign", "Subagent does not belong to this session"],
-  ]) {
+    ["call_foreign", "Subagent does not belong to this session", true],
+  ] as const) {
     const result = card(session, id);
     assert.equal(result.details.kind, undefined, `${id} is not a subagent parent card`);
     assert.equal(result.details.sessionId, undefined);
     assert.equal(result.content[0].text, text);
-    assert.equal(result.isError, id === "call_foreign");
+    assert.equal(result.isError, isError);
   }
 });
 

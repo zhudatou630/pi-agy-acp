@@ -14,10 +14,13 @@ import { AcpSession, Runtime } from "../src/runtime.ts";
 import { TIMING, Turn } from "../src/turn.ts";
 
 test("only subagent start/resume tool names get subagent cards", () => {
-  assert.equal(isSubagentTool("mcp_pi_subagent"), true);
-  assert.equal(isSubagentTool("mcp_pi_9f9e3b21_subagent"), true);
-  assert.equal(isSubagentTool("mcp_pi_abort_subagent"), false);
-  assert.equal(isSubagentTool("mcp_pi_9f9e3b21_abort_subagent"), false);
+  assert.equal(isSubagentTool("mcp_pi_Agent"), true);
+  assert.equal(isSubagentTool("mcp_pi_9f9e3b21_Agent"), true);
+  assert.equal(isSubagentTool("mcp_pi_subagent"), false);
+  for (const name of ["abort_subagent", "steer_subagent", "get_subagent_result"]) {
+    assert.equal(isSubagentTool(`mcp_pi_${name}`), false);
+    assert.equal(isSubagentTool(`mcp_pi_9f9e3b21_${name}`), false);
+  }
 });
 
 test("large write and edit mirrors bound their previews without duplicating the result", async () => {
