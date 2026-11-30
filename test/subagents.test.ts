@@ -18,11 +18,13 @@ const started = (description: string, text: string) => ({
 });
 const startText = "Subagent started in background. Session ID: child-1. Its unread result will be delivered automatically.";
 const resumeText = "Subagent resumed in background. Session ID: child-1. Its unread result will be delivered automatically.";
+let failStart = false;
 const bridge = globals[bridgeKey] = {
   version: 2,
   available: (id: string) => (allowed.has(id) ? { profiles: [{ name: "explore", description: "Read code", inheritContext: false }], models: ["claude/opus"] } : null),
   start: async (request: any) => {
     calls.push({ method: "start", request });
+    if (failStart) return { ...started(request.description, "Subagent child-1 failed: queue is full"), run: { sessionId: "child-1", profile: "explore", description: request.description, status: "failed" } };
     return started(request.description, startText);
   },
   resume: async (request: any) => {
@@ -82,6 +84,14 @@ test("agy starts a pi-web subagent through its MCP tool", async () => {
   const call = session.messages.flatMap((m: any) => (m.role === "assistant" ? m.content : [])).find((c: any) => c.id === "call_sub");
   assert.equal(call.arguments.title, "pi agent: review a.ts");
   assertStarted(session, startText);
+});
+
+test("a start that already failed returns only the failure, without delivery guidance", async () => {
+  const { session } = await createSession(env);
+  allowed.add(session.sessionManager.getSessionId());
+  failStart = true;
+  try { await session.prompt("SCRIPT:subagent"); } finally { failStart = false; }
+  assert.equal(card(session, "call_sub").content[0].text, "Subagent child-1 failed: queue is full");
 });
 
 test("a follow-up resumes the finished agent and links its own card", async () => {

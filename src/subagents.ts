@@ -148,6 +148,7 @@ export class SubagentHost {
         });
       if (card) card.subagent = started.details;
       const id = started.run.sessionId;
+      if (started.run.status === "failed") return reply(started.text, true); // nothing will be delivered
       return reply([
         started.text,
         `Agent ID: ${id}`,
