@@ -325,7 +325,9 @@ function serve() {
         return finish("end_turn");
       case "subagent": {
         // Like agy: announce each card, ask permission, then call MCP.
-        const server = mcpServers.get(sessionId)?.[0];
+        const scenario = /SCRIPT:subagent (\w+)/.exec(text)?.[1];
+        // like agy, which routes MCP tool names process-wide: reach another session's server by its name
+        const server = (scenario === "foreign" ? [...mcpServers].findLast(([id, s]) => id !== sessionId && s.length)?.[1] : mcpServers.get(sessionId))?.[0];
         if (!server) {
           u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "no pi tool" } });
           return finish("end_turn");
@@ -337,7 +339,6 @@ function serve() {
         if (LOG) fs.appendFileSync(LOG, JSON.stringify({ mcpTools: list.tools }) + "\n");
         const agent_id = "child-1";
         const resume = { prompt: "and now the tests", resume: agent_id };
-        const scenario = /SCRIPT:subagent (\w+)/.exec(text)?.[1];
         const calls = scenario === "tools" ? [
           { id: "call_result", name: "get_subagent_result", args: { agent_id, timeout_ms: 100 } },
           { id: "call_wait_result", name: "get_subagent_result", args: { agent_id, wait: true } },
@@ -364,9 +365,13 @@ function serve() {
             ? { ...resume, description: "review tests", input_files: [], isolation: "" }
             : { prompt: "review a.ts", description: "review a.ts", subagent_type: "explore", model: "claude/opus", input_files: ["a.ts", "notes.txt"], isolation: "worktree" },
         }];
-        const meta = { "antigravity.google/conversation_id": sessionId, "antigravity.google/root_conversation_id": sessionId };
+        // agy's own subagents call with their own conversation id under ours as the root
+        const caller = scenario === "stranger" || scenario === "agychild" ? "unknown-conversation" : sessionId;
+        const other = [...mcpServers].findLast(([id, s]) => id !== sessionId && s.length)?.[0];
+        const root = scenario === "foreignroot" ? other : scenario === "agychild" ? sessionId : caller;
+        const meta = { "antigravity.google/conversation_id": caller, "antigravity.google/root_conversation_id": root };
         for (const { id, name, args } of calls) {
-          const toolName = name === "Agent" ? "mcp_pi_9f9e3b21_Agent" : `mcp_pi_${name}`;
+          const toolName = `mcp_${server.name}_${name}`;
           const call = { toolCallId: id, name: toolName, kind: "other", title: `Run ${toolName}`, rawInput: { ...args, toolSummary: "Ask a pi agent" } };
           u({ sessionUpdate: "tool_call", ...call, status: "in_progress" });
           u({ sessionUpdate: "tool_call_update", ...call, status: "pending" });

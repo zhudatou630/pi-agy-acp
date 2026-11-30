@@ -35,14 +35,18 @@ function bridge(): Bridge | undefined {
   return b?.version === 2 ? b : undefined;
 }
 
+/** A name per pi session: agy suffixes a name it already knows with a fresh hash, so a shared "pi" made tool names change across agy restarts. */
+const serverName = (piSessionId: string) => `pi_${crypto.createHash("sha256").update(piSessionId).digest("hex").slice(0, 16)}`;
+
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
 /** One per pi process (lives on the runtime): the socket agy's helper processes connect to. */
 export class SubagentHost {
   readonly socket: string;
   private server: net.Server | undefined;
-  /** MCP server token → the pi session it was started for. */
+  /** MCP server token → the pi session it was started for, and back. */
   private readonly tokens = new Map<string, string>();
+  private readonly tokenOf = new Map<string, string>();
   private readonly sessions: Map<string, AcpSession>;
   private readonly log: (kind: string, data: unknown) => void;
 
@@ -57,9 +61,14 @@ export class SubagentHost {
     const b = bridge();
     if (!b || !piSessionId || !b.available(piSessionId)) return [];
     this.listen();
-    const token = crypto.randomUUID();
-    this.tokens.set(token, piSessionId);
-    return [{ name: "pi", command: process.execPath, args: [CLI, "mcp", this.socket], env: [{ name: "PI_AGY_MCP_TOKEN", value: token }] }];
+    // one token per pi session: agy suffixes the tool names of a server whose config changed
+    let token = this.tokenOf.get(piSessionId);
+    if (!token) {
+      token = crypto.randomUUID();
+      this.tokenOf.set(piSessionId, token);
+      this.tokens.set(token, piSessionId);
+    }
+    return [{ name: serverName(piSessionId), command: process.execPath, args: [CLI, "mcp", this.socket], env: [{ name: "PI_AGY_MCP_TOKEN", value: token }] }];
   }
 
   private listen(): void {
@@ -85,10 +94,8 @@ export class SubagentHost {
       try { msg = JSON.parse(line); } catch { return c.destroy(); }
       if (piSessionId) return void this.mcp(c, piSessionId, msg);
       // the first line says who is calling
-      if (typeof msg?.mcp === "string" && this.tokens.has(msg.mcp)) {
-        piSessionId = this.tokens.get(msg.mcp);
-        this.tokens.delete(msg.mcp); // one relay per token: a captured one is useless afterwards
-      } else c.destroy();
+      if (typeof msg?.mcp === "string" && this.tokens.has(msg.mcp)) piSessionId = this.tokens.get(msg.mcp);
+      else c.destroy();
     });
   }
 
@@ -101,7 +108,7 @@ export class SubagentHost {
       case "ping":
         return send({ result: {} });
       case "tools/list": {
-        // shortcut: read when agy starts the server; profile or model changes apply from the next session/resume
+        // shortcut: read when agy starts the relay, which it reuses until agy restarts; profile or model changes wait for that
         const available = bridge()?.available(piSessionId);
         return send({ result: { tools: available ? [toolSpec(available), resultSpec, steerSpec, abortSpec] : [] } });
       }
@@ -120,8 +127,12 @@ export class SubagentHost {
     if (!b) return reply("Pi Web sub-agents are not available here.", true);
     const args = params.arguments ?? {};
     const meta = params._meta ?? {};
-    const acp = this.sessions.get(meta["antigravity.google/root_conversation_id"] ?? meta["antigravity.google/conversation_id"]);
+    // agy's own subagents call with their leaf conversation id; their root is our session
+    const found = [meta["antigravity.google/conversation_id"], meta["antigravity.google/root_conversation_id"]].map((id) => this.sessions.get(id)).filter((s) => !!s);
+    const acp = found[0];
     try {
+      // agy routes tool names process-wide, so a session can reach another session's server: only serve a proven owner
+      if (!acp || found.some((s) => s.owner?.sessionId() !== parentSessionId)) return reply("This pi tool belongs to another session; use the one listed in your own tools.", true);
       if (name !== TOOL) {
         const sessionId = str(args.agent_id);
         if (!sessionId) return reply("agent_id is required.", true);
@@ -135,7 +146,7 @@ export class SubagentHost {
         const timeoutMs = args.timeout_ms === undefined ? DEFAULT_WAIT_MS : args.timeout_ms;
         if (!Number.isFinite(timeoutMs) || timeoutMs < 1) return reply("timeout_ms must be a number of at least 1.", true);
         // Stop cancels the turn: end the wait unconsumed so the report is still delivered later
-        const wait = { waitMs: Math.min(timeoutMs, MAX_WAIT_MS), signal: acp?.activeTurn?.abort.signal };
+        const wait = { waitMs: Math.min(timeoutMs, MAX_WAIT_MS), signal: acp.activeTurn?.abort.signal };
         const { text, details } = await b.result(args.wait === true ? { ...request, ...wait } : request);
         return reply(text, details?.status === "failed");
       }
@@ -156,7 +167,7 @@ export class SubagentHost {
         ...(str(args.thinking) ? { thinking: str(args.thinking) } : {}),
       };
       // agy announces the card before it calls MCP, one call at a time.
-      const card = acp && [...acp.tools.values()].reverse().find((t) => isSubagentTool(t.name) && !t.subagent && !isTerminal(t));
+      const card = [...acp.tools.values()].reverse().find((t) => isSubagentTool(t.name) && !t.subagent && !isTerminal(t));
       const parentToolCallId = card?.id ?? `agy-${crypto.randomUUID()}`;
       const request = { parentSessionId, parentToolCallId, task: prompt };
       const started = resume

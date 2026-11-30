@@ -72,7 +72,7 @@ test("agy starts a pi-web subagent through its MCP tool", async () => {
   const from = env.frames().length;
   await session.prompt("SCRIPT:subagent");
 
-  assert.deepEqual(news(from).map((f) => f.params.mcpServers[0]?.name).filter(Boolean), ["pi"], "only the chat's session gets it, not the catalog probe");
+  assert.deepEqual(news(from).map((f) => f.params.mcpServers[0]?.name).filter(Boolean).map((n) => /^pi_[0-9a-f]{16}$/.test(n)), [true], "only the chat's session gets it, not the catalog probe");
   const tools = env.frames().findLast((f) => f.mcpTools).mcpTools;
   assert.deepEqual(tools.map((t: any) => t.name), ["Agent", "get_subagent_result", "steer_subagent", "abort_subagent"]);
   assert.match(tools[0].description, /Only call this when the user explicitly asks/);
@@ -179,6 +179,28 @@ test("result, steer and abort use the token's parent session and do not link the
   }
 });
 
+test("a call from another session, or from one we cannot place, is refused", async () => {
+  const { session: owner } = await createSession(env);
+  allowed.add(owner.sessionManager.getSessionId());
+  await owner.prompt("SCRIPT:text"); // its ACP session holds a server whose relay has not connected yet
+  const { session } = await createSession(env);
+  allowed.add(session.sessionManager.getSessionId());
+  for (const script of ["SCRIPT:subagent foreign", "SCRIPT:subagent stranger", "SCRIPT:subagent foreignroot", "SCRIPT:subagent agychild"]) {
+    const from = calls.length;
+    const seen = session.messages.length;
+    await session.prompt(script);
+    const result = session.messages.slice(seen).find((m: any) => m.role === "toolResult" && m.toolCallId === "call_sub");
+    if (script.endsWith("agychild")) { // agy's own subagent, rooted in this session: served
+      assert.deepEqual(calls.slice(from).map((c) => [c.method, c.request.parentSessionId]), [["start", session.sessionManager.getSessionId()]]);
+      assert.equal(result.isError, false);
+      continue;
+    }
+    assert.deepEqual(calls.slice(from), [], `${script}: nothing reaches pi-web`);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /belongs to another session/);
+  }
+});
+
 test("a session pi-web does not let delegate gets no MCP server", async () => {
   const { session } = await createSession(env);
   const from = env.frames().length;
@@ -204,10 +226,15 @@ test("a pi-web host with only the v1 bridge gets no MCP server", async () => {
   }
 });
 
-test("on a fresh install the socket's directory is created", () => {
+test("each pi session mounts one fixed config; a fresh install gets the socket's directory", () => {
   const home = `${env.root}/fresh/home`;
-  allowed.add("fresh");
+  // UUIDv7 ids created within a minute share their first 8 hex digits
+  const [a, b] = ["00000000-0000-7000-8000-000000000001", "00000000-0000-7000-8000-000000000002"];
+  allowed.add(a).add(b);
   const host = new SubagentHost(home, new Map(), () => {});
-  assert.equal(host.mcpServers("fresh")[0].name, "pi");
+  assert.equal(host.mcpServers(a)[0].name, "pi_22f89e6d27b4acfe", "changing this breaks tool names in existing histories");
   assert.ok(fs.existsSync(home));
+  assert.notEqual(host.mcpServers(b)[0].name, host.mcpServers(a)[0].name);
+  // agy suffixes a server whose config changed, even only its token
+  assert.deepEqual(host.mcpServers(a), host.mcpServers(a));
 });
