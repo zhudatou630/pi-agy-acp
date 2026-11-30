@@ -58,7 +58,6 @@ function assertStarted(session: any, text: string) {
   assert.equal(result.details.sessionId, "child-1");
   const out = result.content[0].text;
   assert.ok(out.startsWith(text), "relay preserves the host's start/resume text");
-  assert.match(out, /Agent ID: child-1/);
   assert.match(out, /do not wait, poll, or run commands/i);
   assert.match(out, /abort_subagent.*confirm the agent has stopped/i);
   assert.match(out, /resume: "child-1"/);
@@ -111,31 +110,29 @@ test("a follow-up resumes the finished agent and links its own card", async () =
   allowed.add(sid);
   await session.prompt("SCRIPT:subagent resume");
   assert.deepEqual(calls.findLast((c) => c.method === "resume")!.request, {
-    parentSessionId: sid, parentToolCallId: "call_sub", sessionId: "child-1", task: "and now the tests", description: "review tests",
+    parentSessionId: sid, parentToolCallId: "call_sub", sessionId: "child-1", task: "and now the tests", description: "review tests", inputFiles: [],
   });
   assertStarted(session, resumeText);
 });
 
-test("Agent rejects create-only resume options and requires a profile when no default is enabled", async () => {
+test("Agent relays its options and lets pi-web apply Agent's own rules; only malformed input_files stop here", async () => {
   const { session } = await createSession(env);
-  allowed.add(session.sessionManager.getSessionId());
+  const parentSessionId = session.sessionManager.getSessionId();
+  allowed.add(parentSessionId);
   const from = calls.length;
   await session.prompt("SCRIPT:subagent invalid");
-  assert.equal(calls.length, from, "invalid calls never start or resume a child");
-  const modelError = "resume keeps the subagent's model and thinking level; omit model/thinking, or start a new subagent to change them.";
-  const unsupported = (options: string) => `resume cannot override create-only options: ${options}. Omit them, or start a new subagent.`;
-  for (const [id, message] of [
-    ["call_resume_model", modelError],
-    ["call_resume_thinking", modelError],
-    ["call_resume_files", unsupported("input_files")],
-    ["call_resume_isolation", unsupported("isolation")],
-    ["call_resume_both", unsupported("input_files, isolation")],
-    ["call_no_profile", "subagent_type is required: general-purpose is disabled. Available types: explore."],
-    ["call_invalid_files", "input_files must be an array of strings."],
-  ]) {
-    assert.equal(card(session, id).isError, true);
-    assert.equal(card(session, id).content[0].text, message);
-  }
+  const sent = calls.slice(from).map((c) => [c.method, c.request]);
+  const resumed = (id: string, extra: object) => ["resume", { parentSessionId, parentToolCallId: id, task: "and now the tests", sessionId: "child-1", ...extra }];
+  assert.deepEqual(sent, [
+    resumed("call_resume_model", { model: "claude/opus" }),
+    resumed("call_resume_thinking", { thinking: "high" }),
+    resumed("call_resume_files", { inputFiles: ["a.ts"] }),
+    resumed("call_resume_isolation", { isolation: "worktree" }),
+    resumed("call_resume_both", { inputFiles: ["a.ts"], isolation: "worktree" }),
+    ["start", { parentSessionId, parentToolCallId: "call_no_profile", task: "review a.ts", profile: undefined, description: "" }],
+  ]);
+  assert.equal(card(session, "call_invalid_files").isError, true);
+  assert.equal(card(session, "call_invalid_files").content[0].text, "input_files must be an array of strings.");
 });
 
 test("result, steer and abort use the token's parent session and do not link their cards", async () => {

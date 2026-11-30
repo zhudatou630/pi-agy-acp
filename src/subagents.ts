@@ -23,8 +23,8 @@ interface Available { profiles: { name: string; description: string; model?: str
 interface Bridge {
   version: 2;
   available(parentSessionId: string): Available | null;
-  start(r: { parentSessionId: string; parentToolCallId: string; profile: string; task: string; description: string; model?: string; thinking?: string; inputFiles?: string[]; isolation?: "worktree" }): Promise<BridgeRun>;
-  resume(r: { parentSessionId: string; parentToolCallId: string; sessionId: string; task: string; description?: string }): Promise<BridgeRun>;
+  start(r: { parentSessionId: string; parentToolCallId: string; profile?: string; task: string; description: string; model?: string; thinking?: string; inputFiles?: string[]; isolation?: string }): Promise<BridgeRun>;
+  resume(r: { parentSessionId: string; parentToolCallId: string; sessionId: string; task: string; description?: string; model?: string; thinking?: string; inputFiles?: string[]; isolation?: string }): Promise<BridgeRun>;
   result(r: { parentSessionId: string; sessionId: string; waitMs?: number; signal?: AbortSignal }): Promise<{ text: string; details?: Record<string, any> }>;
   steer(r: { parentSessionId: string; sessionId: string; message: string }): Promise<{ text: string }>;
   abort(r: { parentSessionId: string; sessionId: string }): Promise<{ text: string; details: Record<string, any> }>;
@@ -145,44 +145,28 @@ export class SubagentHost {
       const description = str(args.description);
       const inputFiles = args.input_files;
       if (!prompt) return reply("prompt is required.", true);
-      if (resume && (args.model || args.thinking)) return reply("resume keeps the subagent's model and thinking level; omit model/thinking, or start a new subagent to change them.", true);
       if (inputFiles !== undefined && (!Array.isArray(inputFiles) || inputFiles.some((file: unknown) => typeof file !== "string"))) {
         return reply("input_files must be an array of strings.", true);
       }
-      if (resume) {
-        const unsupported = [inputFiles?.length && "input_files", args.isolation && "isolation"].filter(Boolean);
-        if (unsupported.length) return reply(`resume cannot override create-only options: ${unsupported.join(", ")}. Omit them, or start a new subagent.`, true);
-      }
+      // pi-web applies Agent's own rules (default profile, what resume may not change)
+      const options = {
+        ...(inputFiles ? { inputFiles } : {}),
+        ...(str(args.isolation) ? { isolation: str(args.isolation) } : {}),
+        ...(str(args.model) ? { model: str(args.model) } : {}),
+        ...(str(args.thinking) ? { thinking: str(args.thinking) } : {}),
+      };
       // agy announces the card before it calls MCP, one call at a time.
       const card = acp && [...acp.tools.values()].reverse().find((t) => isSubagentTool(t.name) && !t.subagent && !isTerminal(t));
       const parentToolCallId = card?.id ?? `agy-${crypto.randomUUID()}`;
       const request = { parentSessionId, parentToolCallId, task: prompt };
-      let started: BridgeRun;
-      if (resume) {
-        started = await b.resume({ ...request, sessionId: resume, ...(description ? { description } : {}) });
-      } else {
-        let profile = str(args.subagent_type);
-        if (!profile) {
-          const names = b.available(parentSessionId)?.profiles.map((p) => p.name) ?? [];
-          profile = names.find((name) => name.toLowerCase() === "general-purpose");
-          if (!profile) return reply(`subagent_type is required: general-purpose is disabled. Available types: ${names.join(", ") || "none"}.`, true);
-        }
-        started = await b.start({
-          ...request,
-          profile,
-          description: description ?? "",
-          ...(inputFiles ? { inputFiles } : {}),
-          ...(args.isolation === "worktree" ? { isolation: "worktree" } : {}),
-          ...(str(args.model) ? { model: str(args.model) } : {}),
-          ...(str(args.thinking) ? { thinking: str(args.thinking) } : {}),
-        });
-      }
+      const started = resume
+        ? await b.resume({ ...request, ...options, sessionId: resume, ...(description ? { description } : {}) })
+        : await b.start({ ...request, ...options, profile: str(args.subagent_type), description: description ?? "" });
       if (card) card.subagent = started.details;
       const id = started.run.sessionId;
       if (started.run.status === "failed") return reply(started.text, true); // nothing will be delivered
       return reply([
         started.text,
-        `Agent ID: ${id}`,
         "Pi Web automatically delivers background completion reports as messages, even across turns. Do not wait, poll, or run commands for the agent. Continue other work or end this turn.",
         "Never redo delegated work yourself. If you need to take over, call abort_subagent and confirm the agent has stopped before doing the work.",
         `To continue the agent later, call ${TOOL} with resume: "${id}".`,
