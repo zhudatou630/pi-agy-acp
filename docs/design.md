@@ -357,7 +357,7 @@ agy 按用户要求调用 pi-web 的子代理。父会话的委派卡片可以�
 
 - **由 pi-web 运行**：只认 `globalThis[Symbol.for("pi-web.subagent-bridge.v2")]`（`version: 2`）。profile、模型范围、子会话和 Agents 列表都由宿主管理。桥的可用范围与宿主的 `Agent` 工具一致（项目开着子代理、有启用的 profile、不是仅聊天、本身不是子代理；只读预设不关 `Agent`），另排除 side chat。没有 v2 桥（包括 pi TUI 和只有 v1 的旧版 pi-web）或桥说不可用时，`mcpServers` 为 `[]`。
 - **MCP 中继**：插件在 `session/new`、`session/resume` 时传一个 stdio MCP server `pi`；`src/pi-agent.mjs` 只负责经 Unix socket 中继，连接使用绑定父 pi 会话的一次性 token。四个工具的名称、参数和语义对齐 pi-web 原生工具，差异见下：
-  - `Agent`：接受 `subagent_type`、`prompt`（必填）、`resume`、`input_files`、`description`、`model`、`thinking`、`isolation`。新建时可附文本文件或使用 `isolation: "worktree"`；恢复时可用非空 `description` 更新标题，但不能指定模型、思考档位、非空文件列表或隔离方式。
+  - `Agent`：接受 `subagent_type`、`prompt` 和 `description`（必填）、`resume`、`input_files`、`model`、`thinking`、`isolation`。新建时可附文本文件或使用 `isolation: "worktree"`；恢复时可用非空 `description` 更新标题，但不能指定模型、思考档位、非空文件列表或隔离方式。
   - `get_subagent_result`（`agent_id`、`wait`、`timeout_ms`）：读结果或查状态，不用于轮询。只消费终态结果；等待超时不会停止子代理。
   - `steer_subagent`（`agent_id`、`message`）：向正在运行的子代理补充指令。
   - `abort_subagent`（`agent_id`）：停止排队或运行中的子代理，保留记录以便查看或恢复。查询、补充指令和停止都由宿主按 token 绑定的父会话校验归属。

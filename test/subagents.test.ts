@@ -144,7 +144,13 @@ test("result, steer and abort use the token's parent session and do not link the
   allowed.add(parentSessionId);
   const from = calls.length;
   await session.prompt("SCRIPT:subagent tools");
-  assert.deepEqual(calls.slice(from), [
+  const made = calls.slice(from);
+  // a wait carries the ACP turn's signal, which Stop aborts (runtime.cancel)
+  for (const c of made) {
+    if (c.request.waitMs) assert.ok(c.request.signal instanceof AbortSignal, "wait gets the turn's signal");
+    delete c.request.signal;
+  }
+  assert.deepEqual(made, [
     { method: "result", request: { parentSessionId, sessionId: "child-1" } },
     { method: "result", request: { parentSessionId, sessionId: "child-1", waitMs: 120_000 } },
     { method: "result", request: { parentSessionId, sessionId: "child-1", waitMs: 500 } },

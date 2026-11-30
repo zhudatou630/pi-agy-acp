@@ -25,7 +25,7 @@ interface Bridge {
   available(parentSessionId: string): Available | null;
   start(r: { parentSessionId: string; parentToolCallId: string; profile: string; task: string; description: string; model?: string; thinking?: string; inputFiles?: string[]; isolation?: "worktree" }): Promise<BridgeRun>;
   resume(r: { parentSessionId: string; parentToolCallId: string; sessionId: string; task: string; description?: string }): Promise<BridgeRun>;
-  result(r: { parentSessionId: string; sessionId: string; waitMs?: number }): Promise<{ text: string; details?: Record<string, any> }>;
+  result(r: { parentSessionId: string; sessionId: string; waitMs?: number; signal?: AbortSignal }): Promise<{ text: string; details?: Record<string, any> }>;
   steer(r: { parentSessionId: string; sessionId: string; message: string }): Promise<{ text: string }>;
   abort(r: { parentSessionId: string; sessionId: string }): Promise<{ text: string; details: Record<string, any> }>;
 }
@@ -119,6 +119,8 @@ export class SubagentHost {
     if (name !== TOOL && name !== RESULT && name !== STEER && name !== ABORT) return reply(`Unknown tool: ${name}`, true);
     if (!b) return reply("Pi Web sub-agents are not available here.", true);
     const args = params.arguments ?? {};
+    const meta = params._meta ?? {};
+    const acp = this.sessions.get(meta["antigravity.google/root_conversation_id"] ?? meta["antigravity.google/conversation_id"]);
     try {
       if (name !== TOOL) {
         const sessionId = str(args.agent_id);
@@ -132,7 +134,9 @@ export class SubagentHost {
         }
         const timeoutMs = args.timeout_ms === undefined ? DEFAULT_WAIT_MS : args.timeout_ms;
         if (!Number.isFinite(timeoutMs) || timeoutMs < 1) return reply("timeout_ms must be a number of at least 1.", true);
-        const { text, details } = await b.result(args.wait === true ? { ...request, waitMs: Math.min(timeoutMs, MAX_WAIT_MS) } : request);
+        // Stop cancels the turn: end the wait unconsumed so the report is still delivered later
+        const wait = { waitMs: Math.min(timeoutMs, MAX_WAIT_MS), signal: acp?.activeTurn?.abort.signal };
+        const { text, details } = await b.result(args.wait === true ? { ...request, ...wait } : request);
         return reply(text, details?.status === "failed");
       }
 
@@ -149,8 +153,6 @@ export class SubagentHost {
         const unsupported = [inputFiles?.length && "input_files", args.isolation && "isolation"].filter(Boolean);
         if (unsupported.length) return reply(`resume cannot override create-only options: ${unsupported.join(", ")}. Omit them, or start a new subagent.`, true);
       }
-      const meta = params._meta ?? {};
-      const acp = this.sessions.get(meta["antigravity.google/root_conversation_id"] ?? meta["antigravity.google/conversation_id"]);
       // agy announces the card before it calls MCP, one call at a time.
       const card = acp && [...acp.tools.values()].reverse().find((t) => isSubagentTool(t.name) && !t.subagent && !isTerminal(t));
       const parentToolCallId = card?.id ?? `agy-${crypto.randomUUID()}`;
