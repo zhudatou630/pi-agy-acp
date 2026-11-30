@@ -253,7 +253,7 @@ function toolSpec(a: Available): object {
         thinking: { type: "string", description: "Thinking level: off, minimal, low, medium, high, xhigh, or max. Omit to use the profile's default thinking; pass only when the user asks for a level. New sessions only; omit with resume." },
         isolation: { type: "string", description: 'Run a new subagent in an isolated git worktree copy with "worktree". With resume, omit or pass an empty string to keep existing isolation.' },
       },
-      required: ["prompt"],
+      required: ["prompt", "description"],
     },
   };
 }

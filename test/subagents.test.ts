@@ -78,7 +78,7 @@ test("agy starts a pi-web subagent through its MCP tool", async () => {
   assert.deepEqual(tools.map((t: any) => t.name), ["Agent", "get_subagent_result", "steer_subagent", "abort_subagent"]);
   assert.match(tools[0].description, /Only call this when the user explicitly asks/);
   assert.match(tools[0].description, /180 seconds/);
-  assert.deepEqual(tools[0].inputSchema.required, ["prompt"]);
+  assert.deepEqual(tools[0].inputSchema.required, ["prompt", "description"]);
   assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ["description", "input_files", "isolation", "model", "prompt", "resume", "subagent_type", "thinking"]);
   assert.match(tools[0].inputSchema.properties.subagent_type.description, /explore/);
   assert.match(tools[0].inputSchema.properties.model.description, /claude\/opus/);
