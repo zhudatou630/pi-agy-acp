@@ -365,6 +365,7 @@ agy 按用户要求调用 pi-web 的子代理。父会话的委派卡片可以�
 - **卡片**：只有 `Agent` 的发起和恢复会链接到子会话。agy 在 MCP 调用前发工具卡和权限请求，工具名为 `mcp_pi_Agent` 或 `mcp_pi_<hex>_Agent`。插件把卡片 id 传给宿主作父工具调用，把返回的 `kind: "pi-web-subagent"` details 放进镜像结果。
 - **结果投递**：pi-web 的 wave 自动把完成通知作为 `pi-web:subagent-notification` 自定义消息投递给父会话，跨回合也会送达。空闲时用 follow-up 开新一轮，运行中用 steer。pi 把通知转成用户文本，provider 按普通消息发给 agy，不加特判。`agy-wake` 只用于显示 agy 自己的后台汇报，仍由 `context` 钩子过滤。
 - **停止**：遵守 pi-web 原生规则。父会话按 Stop 不停子代理，只暂停通知投递，直到用户下一次发消息。要停子代理，用 `abort_subagent` 或点进子会话停止。
+- **agy 内置子代理（`invoke_subagent`）不是 pi agent**：agy 自己决定是否使用，pi 管不到也看不到。ACP 里只有任务（`Prompt`）、`Role`、`TypeName`；模型、子代理的工具调用和输出都不经 ACP，由父代理在回复里转述（handshake §14）。卡片标成“agy subagent: <Role>”，显示任务，结果写明这些看不到；`completed` 只表示已派出，ACP 回合会开到子代理做完。它不走权限请求，也没有全局开关，所以不禁用；只有 `--agent` 换掉整个主代理才能去掉它，不在本设计范围内。不读 agy 私有存储去补齐它的输出。
 - **限制**：工具列表在 agy 启动 MCP server 时读一次，profile 或模型的改动要等下次新开或恢复 ACP 会话才生效；同一个 agy 进程里多次 resume 同一会话时，旧的 MCP server 要等 agy 退出才结束。
 
 ## 4. 发给 agy 的内容（干净性约定）

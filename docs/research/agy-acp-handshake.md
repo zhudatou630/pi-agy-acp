@@ -161,3 +161,11 @@ prompt 里放 `{"type":"image","mimeType":"image/png","data":"<base64>"}`，模�
 - 发 `notifications/tools/list_changed` 后 agy 立即重新 `tools/list`。
 - agy 把工具 schema 缓存在 `~/.gemini/antigravity-cli/mcp/<server>/<tool>.json`（agy 自己写的，插件不碰）。
 - 对比：`run_command` 跑 `sleep 300 && echo …`，agy 自己填 `WaitMsBeforeAsync: 500`、`NotificationTimeoutSeconds: 330`，回一句“完成后会通知我”；300 秒后命令 completed，agy 不经 prompt 醒来，直接报出输出（没有再调工具）。
+
+## 14. agy 内置子代理 `invoke_subagent`（agy 1.5.20，2026-11-30）
+
+- `tool_call`（`kind: "other"`，`name: "invoke_subagent"`）的 `rawInput` 是 `{Prompt, Role, TypeName}`；没有模型、子代理 id，也没有 `content`/`rawOutput`。约 50 ms 后就更新为 `completed`：表示已派出，不是已做完。
+- 子代理自己的工具调用和文字**不出现**在父会话的 `session/update` 里（也没有 `_meta`/parent 之类的归属字段）。父代理在回复里转述结果；子代理 id 只可能出现在这段文字里。
+- 结果回到同一个 prompt：父代理先说“在等”，子代理做完后转述，然后才返回 `end_turn`；要求它“派出后立刻结束”也一样（changelog 1.5.15：非 daemon 子代理会让 ACP turn 一直开着）。
+- 派出和子代理的读写都**没有**触发 `session/request_permission`，所以拒绝权限挡不住它（changelog 1.5.16 说需要审批时会转发子代理的请求，本次没触发）。
+- 没有全局开关：`session/new` 的 config 只有 `model`、`thought_level`、`mode`；`--include-default-customizations=false` 无效。只有 `agy acp --agent <自定义主代理>` 配一个不含 `invoke_subagent` 的工具白名单才能去掉它。

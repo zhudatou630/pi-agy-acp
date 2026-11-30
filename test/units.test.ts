@@ -152,6 +152,11 @@ test("real agy 1.5.14 tool shapes map to pi-web friendly mirrors", async () => {
   assert.deepEqual(mirrorCall(edit), { name: "agy_edit", args: { path: "/w/hello.txt", oldText: "hi", newText: "hello world" } });
   const other = mergeToolUpdate(undefined, { toolCallId: "o", kind: "fetch", title: "Web search", rawInput: { query: "pi", huge: "x".repeat(900) } });
   assert.deepEqual(mirrorCall(other), { name: "agy_tool", args: { title: "Web search", kind: "fetch", query: "pi" } });
+  // agy's built-in subagent (shape from agy 1.5.20): show the task even when long, and say what pi cannot see
+  const task = "Read x.txt and summarize it. ".repeat(30);
+  const sub = mergeToolUpdate(undefined, { toolCallId: "s", name: "invoke_subagent", kind: "other", title: "Run invoke_subagent", status: "completed", rawInput: { Prompt: task, Role: "Codebase Researcher", TypeName: "research" } });
+  assert.deepEqual(mirrorCall(sub), { name: "agy_tool", args: { title: "agy subagent: Codebase Researcher", type: "research", task, kind: "other" } });
+  assert.match((await mirrorResult(sub)).content[0].text, /not visible in pi/);
 });
 
 const ours = (id: string, extra: any = {}) => ({ role: "assistant", responseId: id, content: [{ type: "text", text: id }], stopReason: "stop", ...extra });

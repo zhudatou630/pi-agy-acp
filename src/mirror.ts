@@ -61,6 +61,8 @@ function primaryPath(s: ToolState): string | undefined {
   return diffBlock(s)?.path ?? s.locations[0]?.path ?? pick(inputOf(s), "Path", "path", "AbsolutePath", "TargetFile", "file_path");
 }
 
+const AGY_SUBAGENT = "invoke_subagent";
+const AGY_SUBAGENT_NOTE = "Dispatched to an agy built-in subagent. It runs inside agy: its model, tool calls and output are not visible in pi; agy relays the result in its reply.";
 const MAX_WRITE_PREVIEW = 32_000;
 const MAX_EDIT_ARG = 24_000;
 const MAX_PATCH_CHARS = 40_000;
@@ -97,6 +99,14 @@ export function mirrorCall(s: ToolState): { name: string; args: Record<string, a
     if (typeof start === "number") args.startLine = start;
     if (typeof end === "number") args.endLine = end;
     return { name: "agy_read", args };
+  }
+  if (s.name === AGY_SUBAGENT) {
+    // agy's built-in subagent: the task is all ACP shows; its model, tools and output stay inside agy
+    const args: Record<string, any> = { title: `agy subagent: ${input.Role || input.TypeName || "task"}` };
+    if (input.TypeName) args.type = input.TypeName;
+    if (input.Prompt) args.task = preview(String(input.Prompt), MAX_EDIT_ARG);
+    if (s.kind) args.kind = s.kind;
+    return { name: "agy_tool", args };
   }
   const title = isSubagentTool(s.name) ? `pi agent: ${input.description || input.subagent_type || input.resume || "task"}` : s.title;
   const args: Record<string, any> = {};
@@ -166,6 +176,8 @@ export async function mirrorResult(s: ToolState): Promise<MirrorResult> {
       details.patch = patch.patch;
       if (!patch.located) details.agy.lineNumbersUnknown = true;
     }
+  } else if (s.name === AGY_SUBAGENT && !isError) {
+    text = AGY_SUBAGENT_NOTE; // "completed" only means dispatched
   } else if (!text.trim()) {
     const p = primaryPath(s);
     text = isError ? "Failed" : s.kind === "read" && p ? `Read ${p}` : "Done";
