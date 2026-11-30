@@ -1,36 +1,71 @@
-// pi-web sub-agents offered to agy: its MCP tool starts one through pi-web's bridge, its wait command delivers the report.
+// agy calls the pi-web subagent bridge through the real MCP relay.
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { after, test } from "node:test";
-import { createSession, lastText, runtime, setupEnv, sleep } from "./helpers.ts";
+import { SubagentHost } from "../src/subagents.ts";
+import { createSession, lastText, runtime, setupEnv } from "./helpers.ts";
 
-const env = setupEnv("subagents", {}, { wakeSettle: 400 });
+const env = setupEnv("subagents");
 after(async () => { await runtime()?.shutdown(); });
 
-/** pi-web's bridge (lib/subagent-bridge.ts): only sessions in `allowed` may delegate. */
+const globals = globalThis as any;
+const bridgeKey = Symbol.for("pi-web.subagent-bridge.v2");
 const allowed = new Set<string>();
 const calls: { method: string; request: any }[] = [];
-const run = (description: string, status: string) => ({ sessionId: "child-1", profile: "explore", description, status });
-(globalThis as any)[Symbol.for("pi-web.subagent-bridge.v1")] = {
-  version: 1,
+const details = { kind: "pi-web-subagent", sessionId: "child-1", status: "queued" };
+const started = (description: string, text: string) => ({
+  run: { sessionId: "child-1", profile: "explore", description, status: "queued" }, details, text,
+});
+const startText = "Subagent started in background. Session ID: child-1. Its unread result will be delivered automatically.";
+const resumeText = "Subagent resumed in background. Session ID: child-1. Its unread result will be delivered automatically.";
+let failStart = false;
+const bridge = globals[bridgeKey] = {
+  version: 2,
   available: (id: string) => (allowed.has(id) ? { profiles: [{ name: "explore", description: "Read code", inheritContext: false }], models: ["claude/opus"] } : null),
   start: async (request: any) => {
     calls.push({ method: "start", request });
-    return { run: run(request.description, "queued"), details: { kind: "pi-web-subagent", sessionId: "child-1", status: "queued" } };
+    if (failStart) return { ...started(request.description, "Subagent child-1 failed: queue is full"), run: { sessionId: "child-1", profile: "explore", description: request.description, status: "failed" } };
+    return started(request.description, startText);
   },
   resume: async (request: any) => {
     calls.push({ method: "resume", request });
-    return { run: run("review a.ts", "queued"), details: { kind: "pi-web-subagent", sessionId: "child-1", status: "queued" } };
+    return started(request.description ?? "review a.ts", resumeText);
   },
-  wait: async (id: string) => {
-    await sleep(300); // the agent works for a while
-    return { run: run("review a.ts", "completed"), details: {}, text: `report of ${id}: looks fine` };
+  result: async (request: any) => {
+    calls.push({ method: "result", request });
+    if (request.sessionId === "failed") return { text: "Subagent failed", details: { ...details, status: "failed" } };
+    return { text: request.waitMs ? "report of child-1: looks fine" : "Subagent child-1 is still running", details };
+  },
+  steer: async (request: any) => {
+    calls.push({ method: "steer", request });
+    if (request.sessionId === "finished") throw new Error("Subagent already finished");
+    return { text: `Steering message sent to ${request.sessionId}.` };
+  },
+  abort: async (request: any) => {
+    calls.push({ method: "abort", request });
+    if (request.sessionId === "foreign") throw new Error("Subagent does not belong to this session");
+    return { text: "Subagent child-1 is already completed", details };
   },
 };
 
 /** session/new requests from `from` on (the catalog probe opens throwaway ones too). */
 const news = (from: number) => env.frames().slice(from).filter((f) => f.method === "session/new");
+const card = (session: any, id: string) => session.messages.find((m: any) => m.role === "toolResult" && m.toolCallId === id);
 
-test("agy starts a pi-web sub-agent through its MCP tool and gets the report from the wait command", async () => {
+function assertStarted(session: any, text: string) {
+  const result = card(session, "call_sub");
+  assert.equal(result.details.kind, "pi-web-subagent", "pi-web links the card to the child session");
+  assert.equal(result.details.sessionId, "child-1");
+  const out = result.content[0].text;
+  assert.ok(out.startsWith(text), "relay preserves the host's start/resume text");
+  assert.match(out, /do not wait, poll, or run commands/i);
+  assert.match(out, /abort_subagent.*confirm the agent has stopped/i);
+  assert.match(out, /resume: "child-1"/);
+  assert.doesNotMatch(out, /pi-agent|--socket/);
+  assert.ok(!session.messages.some((m: any) => m.role === "toolResult" && m.toolName === "agy_bash"));
+}
+
+test("agy starts a pi-web subagent through its MCP tool", async () => {
   const { session } = await createSession(env);
   const sid = session.sessionManager.getSessionId();
   allowed.add(sid);
@@ -39,31 +74,109 @@ test("agy starts a pi-web sub-agent through its MCP tool and gets the report fro
 
   assert.deepEqual(news(from).map((f) => f.params.mcpServers[0]?.name).filter(Boolean), ["pi"], "only the chat's session gets it, not the catalog probe");
   const tools = env.frames().findLast((f) => f.mcpTools).mcpTools;
-  assert.deepEqual(tools.map((t: any) => t.name), ["subagent"]);
+  assert.deepEqual(tools.map((t: any) => t.name), ["Agent", "get_subagent_result", "steer_subagent", "abort_subagent"]);
   assert.match(tools[0].description, /Only call this when the user explicitly asks/);
-  assert.deepEqual(tools[0].inputSchema.properties.subagent_type.enum, ["explore"]);
-  assert.deepEqual(tools[0].inputSchema.properties.model.enum, ["claude/opus"]);
+  assert.match(tools[0].description, /180 seconds/);
+  assert.deepEqual(tools[0].inputSchema.required, ["prompt", "description"]);
+  assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ["description", "input_files", "isolation", "model", "prompt", "resume", "subagent_type", "thinking"]);
+  assert.match(tools[0].inputSchema.properties.subagent_type.description, /explore/);
+  assert.match(tools[0].inputSchema.properties.model.description, /claude\/opus/);
+  assert.deepEqual(Object.keys(tools[1].inputSchema.properties), ["agent_id", "wait", "timeout_ms"]);
+  assert.match(tools[1].description, /do not poll/i);
+  assert.deepEqual(Object.keys(tools[2].inputSchema.properties), ["agent_id", "message"]);
+  assert.deepEqual(tools[2].inputSchema.required, ["agent_id", "message"]);
+  assert.deepEqual(Object.keys(tools[3].inputSchema.properties), ["agent_id"]);
 
-  const start = calls.findLast((c) => c.method === "start")!.request;
-  assert.equal(start.parentSessionId, sid);
-  assert.equal(start.parentToolCallId, "call_sub", "agy's tool card is the parent tool call");
-  assert.deepEqual([start.profile, start.task, start.model], ["explore", "review a.ts", "claude/opus"]);
-
-  const card = session.messages.find((m: any) => m.role === "toolResult" && m.toolCallId === "call_sub");
-  assert.equal(card.details.kind, "pi-web-subagent", "pi-web links the card to the child session");
-  assert.equal(card.details.sessionId, "child-1");
+  assert.deepEqual(calls.findLast((c) => c.method === "start")!.request, {
+    parentSessionId: sid, parentToolCallId: "call_sub", profile: "explore", task: "review a.ts", description: "review a.ts", model: "claude/opus",
+    inputFiles: ["a.ts", "notes.txt"], isolation: "worktree",
+  });
   const call = session.messages.flatMap((m: any) => (m.role === "assistant" ? m.content : [])).find((c: any) => c.id === "call_sub");
   assert.equal(call.arguments.title, "pi agent: review a.ts");
-  assert.match(lastText(session), /report received: ## pi agent child-1 \(explore: review a\.ts\): completed\n\nreport of child-1: looks fine/);
+  assertStarted(session, startText);
 });
 
-test("a follow-up resumes the finished agent", async () => {
+test("a start that already failed returns only the failure, without delivery guidance", async () => {
   const { session } = await createSession(env);
   allowed.add(session.sessionManager.getSessionId());
+  failStart = true;
+  try { await session.prompt("SCRIPT:subagent"); } finally { failStart = false; }
+  assert.equal(card(session, "call_sub").content[0].text, "Subagent child-1 failed: queue is full");
+});
+
+test("a follow-up resumes the finished agent and links its own card", async () => {
+  const { session } = await createSession(env);
+  const sid = session.sessionManager.getSessionId();
+  allowed.add(sid);
   await session.prompt("SCRIPT:subagent resume");
-  const resume = calls.findLast((c) => c.method === "resume")!.request;
-  assert.deepEqual([resume.sessionId, resume.task], ["child-1", "and now the tests"]);
-  assert.match(lastText(session), /report of child-1/);
+  assert.deepEqual(calls.findLast((c) => c.method === "resume")!.request, {
+    parentSessionId: sid, parentToolCallId: "call_sub", sessionId: "child-1", task: "and now the tests", description: "review tests", inputFiles: [],
+  });
+  assertStarted(session, resumeText);
+});
+
+test("Agent relays its options and lets pi-web apply Agent's own rules; only malformed input_files stop here", async () => {
+  const { session } = await createSession(env);
+  const parentSessionId = session.sessionManager.getSessionId();
+  allowed.add(parentSessionId);
+  const from = calls.length;
+  await session.prompt("SCRIPT:subagent invalid");
+  const sent = calls.slice(from).map((c) => [c.method, c.request]);
+  const resumed = (id: string, extra: object) => ["resume", { parentSessionId, parentToolCallId: id, task: "and now the tests", sessionId: "child-1", ...extra }];
+  assert.deepEqual(sent, [
+    resumed("call_resume_model", { model: "claude/opus" }),
+    resumed("call_resume_thinking", { thinking: "high" }),
+    resumed("call_resume_files", { inputFiles: ["a.ts"] }),
+    resumed("call_resume_isolation", { isolation: "worktree" }),
+    resumed("call_resume_both", { inputFiles: ["a.ts"], isolation: "worktree" }),
+    ["start", { parentSessionId, parentToolCallId: "call_no_profile", task: "review a.ts", profile: undefined, description: "" }],
+  ]);
+  assert.equal(card(session, "call_invalid_files").isError, true);
+  assert.equal(card(session, "call_invalid_files").content[0].text, "input_files must be an array of strings.");
+});
+
+test("result, steer and abort use the token's parent session and do not link their cards", async () => {
+  const { session } = await createSession(env);
+  const parentSessionId = session.sessionManager.getSessionId();
+  allowed.add(parentSessionId);
+  const from = calls.length;
+  await session.prompt("SCRIPT:subagent tools");
+  const made = calls.slice(from);
+  // a wait carries the ACP turn's signal, which Stop aborts (runtime.cancel)
+  for (const c of made) {
+    if (c.request.waitMs) assert.ok(c.request.signal instanceof AbortSignal, "wait gets the turn's signal");
+    delete c.request.signal;
+  }
+  assert.deepEqual(made, [
+    { method: "result", request: { parentSessionId, sessionId: "child-1" } },
+    { method: "result", request: { parentSessionId, sessionId: "child-1", waitMs: 120_000 } },
+    { method: "result", request: { parentSessionId, sessionId: "child-1", waitMs: 500 } },
+    { method: "result", request: { parentSessionId, sessionId: "child-1", waitMs: 170_000 } },
+    { method: "result", request: { parentSessionId, sessionId: "failed" } },
+    { method: "steer", request: { parentSessionId, sessionId: "child-1", message: "Check the tests too" } },
+    { method: "steer", request: { parentSessionId, sessionId: "finished", message: "Check the tests too" } },
+    { method: "abort", request: { parentSessionId, sessionId: "child-1" } },
+    { method: "abort", request: { parentSessionId, sessionId: "foreign" } },
+  ]);
+  for (const [id, text, isError = false] of [
+    ["call_result", "Subagent child-1 is still running"],
+    ["call_wait_result", "report of child-1: looks fine"],
+    ["call_short_result", "report of child-1: looks fine"],
+    ["call_capped_result", "report of child-1: looks fine"],
+    ["call_invalid_timeout", "timeout_ms must be a number of at least 1.", true],
+    ["call_failed_result", "Subagent failed", true],
+    ["call_steer", "Steering message sent to child-1."],
+    ["call_steer_finished", "Subagent already finished", true],
+    ["call_empty_steer", "Steering message is required", true],
+    ["call_abort", "Subagent child-1 is already completed"],
+    ["call_foreign", "Subagent does not belong to this session", true],
+  ] as const) {
+    const result = card(session, id);
+    assert.equal(result.details.kind, undefined, `${id} is not a subagent parent card`);
+    assert.equal(result.details.sessionId, undefined);
+    assert.equal(result.content[0].text, text);
+    assert.equal(result.isError, isError);
+  }
 });
 
 test("a session pi-web does not let delegate gets no MCP server", async () => {
@@ -74,16 +187,27 @@ test("a session pi-web does not let delegate gets no MCP server", async () => {
   assert.equal(lastText(session), "no pi tool");
 });
 
-test("on a fresh install the socket's directory is created, and waiting for an unknown agent fails", async () => {
-  const { SubagentHost } = await import("../src/subagents.ts");
-  const { execFile } = await import("node:child_process");
-  const home = `${env.root}/fresh/home`; // does not exist yet
+test("a pi-web host with only the v1 bridge gets no MCP server", async () => {
+  const v1 = Symbol.for("pi-web.subagent-bridge.v1");
+  globals[v1] = { version: 1, available: bridge.available };
+  delete globals[bridgeKey];
+  try {
+    const { session } = await createSession(env);
+    allowed.add(session.sessionManager.getSessionId());
+    const from = env.frames().length;
+    await session.prompt("SCRIPT:subagent");
+    assert.deepEqual(news(from).map((f) => f.params.mcpServers), [[]]);
+    assert.equal(lastText(session), "no pi tool");
+  } finally {
+    delete globals[v1];
+    globals[bridgeKey] = bridge;
+  }
+});
+
+test("on a fresh install the socket's directory is created", () => {
+  const home = `${env.root}/fresh/home`;
   allowed.add("fresh");
   const host = new SubagentHost(home, new Map(), () => {});
   assert.equal(host.mcpServers("fresh")[0].name, "pi");
-  (globalThis as any)[Symbol.for("pi-web.subagent-bridge.v1")].wait = async (id: string) => { throw new Error(`Unknown subagent: ${id}`); };
-  const [cmd, ...args] = host.waitCommand(["nope"]).split(" ").map((a: string) => a.replace(/^'|'$/g, ""));
-  const result = await new Promise<{ code: number | null; out: string }>((r) => execFile(cmd, args, (err, out) => r({ code: err ? (err as any).code : 0, out })));
-  assert.equal(result.code, 1);
-  assert.match(result.out, /Unknown subagent: nope/);
+  assert.ok(fs.existsSync(home));
 });

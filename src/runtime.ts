@@ -10,7 +10,7 @@ import { isTerminal, mergeToolUpdate, type ToolState } from "./mirror.ts";
 import { SubagentHost } from "./subagents.ts";
 import { holdsTurn, runsForever, TIMING, type Timing, Turn } from "./turn.ts";
 
-export const VERSION = "0.4.1";
+export const VERSION = "0.5.0";
 
 /** ~/.pi/agent/pi-agy-acp/config.json */
 export interface RuntimeConfig {

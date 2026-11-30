@@ -318,9 +318,13 @@ function serve() {
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "about to crash" } });
         await sleep(50);
         process.exit(3);
+      case "subagentnotify":
+        u({ sessionUpdate: "tool_call", toolCallId: "notify_boundary", kind: "read", title: "Read x", status: "completed" });
+        for (let i = 0; i < 40 && !run.steers.length; i++) await sleep(50);
+        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: run.steers.length ? `steer-received:${run.steers.join("|")}` : "no steer" } });
+        return finish("end_turn");
       case "subagent": {
-        // like agy 1.5.14 with the client's MCP server: tool_call, permission, then the MCP call (agy
-        // allows it 180 s; real agy may put a hash after the server name); the wait command it returns goes to the background like any long command
+        // Like agy: announce each card, ask permission, then call MCP.
         const server = mcpServers.get(sessionId)?.[0];
         if (!server) {
           u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "no pi tool" } });
@@ -331,37 +335,48 @@ function serve() {
         mcp.notify("notifications/initialized");
         const list = await mcp.request("tools/list", {});
         if (LOG) fs.appendFileSync(LOG, JSON.stringify({ mcpTools: list.tools }) + "\n");
-        const args = /SCRIPT:subagent resume/.test(text) ? { prompt: "and now the tests", resume: "child-1" } : { prompt: "review a.ts", description: "review a.ts", subagent_type: "explore", model: "claude/opus" };
-        const call = { toolCallId: "call_sub", name: "mcp_pi_9f9e3b21_subagent", kind: "other", title: "Run mcp_pi_9f9e3b21_subagent", rawInput: { ...args, toolSummary: "Ask a pi agent" } };
-        u({ sessionUpdate: "tool_call", ...call, status: "in_progress" });
-        u({ sessionUpdate: "tool_call_update", ...call, status: "pending" });
-        await ask("session/request_permission", { sessionId, toolCall: { ...call, status: "pending" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
-        u({ sessionUpdate: "tool_call_update", ...call, status: "in_progress" });
+        const agent_id = "child-1";
+        const resume = { prompt: "and now the tests", resume: agent_id };
+        const scenario = /SCRIPT:subagent (\w+)/.exec(text)?.[1];
+        const calls = scenario === "tools" ? [
+          { id: "call_result", name: "get_subagent_result", args: { agent_id, timeout_ms: 100 } },
+          { id: "call_wait_result", name: "get_subagent_result", args: { agent_id, wait: true } },
+          { id: "call_short_result", name: "get_subagent_result", args: { agent_id, wait: true, timeout_ms: 500 } },
+          { id: "call_capped_result", name: "get_subagent_result", args: { agent_id, wait: true, timeout_ms: 180_000 } },
+          { id: "call_invalid_timeout", name: "get_subagent_result", args: { agent_id, wait: true, timeout_ms: 0 } },
+          { id: "call_failed_result", name: "get_subagent_result", args: { agent_id: "failed" } },
+          { id: "call_steer", name: "steer_subagent", args: { agent_id, message: "Check the tests too" } },
+          { id: "call_steer_finished", name: "steer_subagent", args: { agent_id: "finished", message: "Check the tests too" } },
+          { id: "call_empty_steer", name: "steer_subagent", args: { agent_id, message: " " } },
+          { id: "call_abort", name: "abort_subagent", args: { agent_id } },
+          { id: "call_foreign", name: "abort_subagent", args: { agent_id: "foreign" } },
+        ] : scenario === "invalid" ? [
+          { id: "call_resume_model", name: "Agent", args: { ...resume, model: "claude/opus" } },
+          { id: "call_resume_thinking", name: "Agent", args: { ...resume, thinking: "high" } },
+          { id: "call_resume_files", name: "Agent", args: { ...resume, input_files: ["a.ts"] } },
+          { id: "call_resume_isolation", name: "Agent", args: { ...resume, isolation: "worktree" } },
+          { id: "call_resume_both", name: "Agent", args: { ...resume, input_files: ["a.ts"], isolation: "worktree" } },
+          { id: "call_no_profile", name: "Agent", args: { prompt: "review a.ts" } },
+          { id: "call_invalid_files", name: "Agent", args: { prompt: "review a.ts", subagent_type: "explore", input_files: [42] } },
+        ] : [{
+          id: "call_sub", name: "Agent",
+          args: scenario === "resume"
+            ? { ...resume, description: "review tests", input_files: [], isolation: "" }
+            : { prompt: "review a.ts", description: "review a.ts", subagent_type: "explore", model: "claude/opus", input_files: ["a.ts", "notes.txt"], isolation: "worktree" },
+        }];
         const meta = { "antigravity.google/conversation_id": sessionId, "antigravity.google/root_conversation_id": sessionId };
-        const res = await mcp.request("tools/call", { _meta: meta, name: "subagent", arguments: args });
-        const out = res.content[0].text;
-        u({ sessionUpdate: "tool_call_update", ...call, status: res.isError ? "failed" : "completed", content: [{ type: "content", content: { type: "text", text: out } }] });
-        const cmd = out.split("\n").find((l: string) => l.includes(" 'wait' "));
-        if (!cmd) {
-          u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `tool said: ${out}` } });
-          mcp.close();
-          return finish("end_turn");
+        for (const { id, name, args } of calls) {
+          const toolName = name === "Agent" ? "mcp_pi_9f9e3b21_Agent" : `mcp_pi_${name}`;
+          const call = { toolCallId: id, name: toolName, kind: "other", title: `Run ${toolName}`, rawInput: { ...args, toolSummary: "Ask a pi agent" } };
+          u({ sessionUpdate: "tool_call", ...call, status: "in_progress" });
+          u({ sessionUpdate: "tool_call_update", ...call, status: "pending" });
+          await ask("session/request_permission", { sessionId, toolCall: { ...call, status: "pending" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
+          u({ sessionUpdate: "tool_call_update", ...call, status: "in_progress" });
+          const res = await mcp.request("tools/call", { _meta: meta, name, arguments: args });
+          u({ sessionUpdate: "tool_call_update", ...call, status: res.isError ? "failed" : "completed", content: [{ type: "content", content: res.content[0] }] });
         }
-        const wait = { toolCallId: "call_wait", kind: "execute", title: cmd, rawInput: { CommandLine: cmd, IsDaemon: false, WaitMsBeforeAsync: 500 } };
-        u({ sessionUpdate: "tool_call", ...wait, status: "in_progress" });
-        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "waiting for the pi agent. " } });
-        finish("end_turn");
-        const child = spawn("sh", ["-c", cmd], { stdio: ["ignore", "pipe", "pipe"] });
-        let output = "";
-        child.stdout.on("data", (d) => { output += d; });
-        child.stderr.on("data", (d) => { output += d; });
-        const code = await new Promise<number | null>((r) => child.on("exit", r));
-        u({ sessionUpdate: "tool_call_update", ...wait, status: "completed", rawOutput: { output, exit_code: code } });
-        await sleep(100);
-        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `report received: ${output.trim()}` } });
-        u({ sessionUpdate: "usage_update", used: 1400, size: 1048576 });
         mcp.close();
-        return;
+        return finish("end_turn");
       }
       case "grandchild": {
         const child = spawn("sleep", ["600"], { stdio: "ignore" });

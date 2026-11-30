@@ -7,11 +7,21 @@ import { test } from "node:test";
 import { BindingStore, inputHash, matchBinding, newInputs, splitFresh, type BindingFile } from "../src/bindings.ts";
 import { mapThinkingLevel, toPiModels, SEED_CATALOG } from "../src/catalog.ts";
 import { redact } from "../src/debug.ts";
-import { mergeToolUpdate, mirrorCall, mirrorResult, unifiedDiff } from "../src/mirror.ts";
+import { isSubagentTool, mergeToolUpdate, mirrorCall, mirrorResult, unifiedDiff } from "../src/mirror.ts";
 import { historyTranscript, inputsToBlocks, REPLAY_MAX_CHARS } from "../src/replay.ts";
 import { AcpProcess } from "../src/acp.ts";
 import { AcpSession, Runtime } from "../src/runtime.ts";
 import { TIMING, Turn } from "../src/turn.ts";
+
+test("only subagent start/resume tool names get subagent cards", () => {
+  assert.equal(isSubagentTool("mcp_pi_Agent"), true);
+  assert.equal(isSubagentTool("mcp_pi_9f9e3b21_Agent"), true);
+  assert.equal(isSubagentTool("mcp_pi_subagent"), false);
+  for (const name of ["abort_subagent", "steer_subagent", "get_subagent_result"]) {
+    assert.equal(isSubagentTool(`mcp_pi_${name}`), false);
+    assert.equal(isSubagentTool(`mcp_pi_9f9e3b21_${name}`), false);
+  }
+});
 
 test("large write and edit mirrors bound their previews without duplicating the result", async () => {
   const body = "x".repeat(40_001);
@@ -142,6 +152,11 @@ test("real agy 1.5.14 tool shapes map to pi-web friendly mirrors", async () => {
   assert.deepEqual(mirrorCall(edit), { name: "agy_edit", args: { path: "/w/hello.txt", oldText: "hi", newText: "hello world" } });
   const other = mergeToolUpdate(undefined, { toolCallId: "o", kind: "fetch", title: "Web search", rawInput: { query: "pi", huge: "x".repeat(900) } });
   assert.deepEqual(mirrorCall(other), { name: "agy_tool", args: { title: "Web search", kind: "fetch", query: "pi" } });
+  // agy's built-in subagent (shape from agy 1.5.20): show the task even when long, and say what pi cannot see
+  const task = "Read x.txt and summarize it. ".repeat(30);
+  const sub = mergeToolUpdate(undefined, { toolCallId: "s", name: "invoke_subagent", kind: "other", title: "Run invoke_subagent", status: "completed", rawInput: { Prompt: task, Role: "Codebase Researcher", TypeName: "research" } });
+  assert.deepEqual(mirrorCall(sub), { name: "agy_tool", args: { title: "agy subagent: Codebase Researcher", type: "research", task, kind: "other" } });
+  assert.match((await mirrorResult(sub)).content[0].text, /not visible in pi/);
 });
 
 const ours = (id: string, extra: any = {}) => ({ role: "assistant", responseId: id, content: [{ type: "text", text: id }], stopReason: "stop", ...extra });
