@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { after, test } from "node:test";
-import { SubagentHost, serverName } from "../src/subagents.ts";
+import { SubagentHost } from "../src/subagents.ts";
 import { createSession, lastText, runtime, setupEnv } from "./helpers.ts";
 
 const env = setupEnv("subagents");
@@ -72,7 +72,7 @@ test("agy starts a pi-web subagent through its MCP tool", async () => {
   const from = env.frames().length;
   await session.prompt("SCRIPT:subagent");
 
-  assert.deepEqual(news(from).map((f) => f.params.mcpServers[0]?.name).filter(Boolean), [serverName(sid)], "only the chat's session gets it, not the catalog probe");
+  assert.deepEqual(news(from).map((f) => f.params.mcpServers[0]?.name).filter(Boolean).map((n) => /^pi_[0-9a-f]{16}$/.test(n)), [true], "only the chat's session gets it, not the catalog probe");
   const tools = env.frames().findLast((f) => f.mcpTools).mcpTools;
   assert.deepEqual(tools.map((t: any) => t.name), ["Agent", "get_subagent_result", "steer_subagent", "abort_subagent"]);
   assert.match(tools[0].description, /Only call this when the user explicitly asks/);
@@ -185,11 +185,17 @@ test("a call from another session, or from one we cannot place, is refused", asy
   await owner.prompt("SCRIPT:text"); // its ACP session holds a server whose relay has not connected yet
   const { session } = await createSession(env);
   allowed.add(session.sessionManager.getSessionId());
-  for (const script of ["SCRIPT:subagent foreign", "SCRIPT:subagent stranger", "SCRIPT:subagent foreignroot"]) {
+  for (const script of ["SCRIPT:subagent foreign", "SCRIPT:subagent stranger", "SCRIPT:subagent foreignroot", "SCRIPT:subagent agychild"]) {
     const from = calls.length;
+    const seen = session.messages.length;
     await session.prompt(script);
+    const result = session.messages.slice(seen).find((m: any) => m.role === "toolResult" && m.toolCallId === "call_sub");
+    if (script.endsWith("agychild")) { // agy's own subagent, rooted in this session: served
+      assert.deepEqual(calls.slice(from).map((c) => [c.method, c.request.parentSessionId]), [["start", session.sessionManager.getSessionId()]]);
+      assert.equal(result.isError, false);
+      continue;
+    }
     assert.deepEqual(calls.slice(from), [], `${script}: nothing reaches pi-web`);
-    const result = session.messages.findLast((m: any) => m.role === "toolResult" && m.toolCallId === "call_sub");
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, /belongs to another session/);
   }
@@ -220,21 +226,15 @@ test("a pi-web host with only the v1 bridge gets no MCP server", async () => {
   }
 });
 
-test("each pi session gets its own server name, fixed across versions", () => {
+test("each pi session mounts one fixed config; a fresh install gets the socket's directory", () => {
+  const home = `${env.root}/fresh/home`;
   // UUIDv7 ids created within a minute share their first 8 hex digits
   const [a, b] = ["00000000-0000-7000-8000-000000000001", "00000000-0000-7000-8000-000000000002"];
-  assert.equal(serverName(a), "pi_22f89e6d27b4acfe", "changing this breaks tool names in existing histories");
-  assert.notEqual(serverName(a), serverName(b));
-  // the same config on every mount: agy suffixes a server whose config changed
-  allowed.add(a);
-  const host = new SubagentHost(`${env.root}/same/home`, new Map(), () => {});
-  assert.deepEqual(host.mcpServers(a), host.mcpServers(a));
-});
-
-test("on a fresh install the socket's directory is created", () => {
-  const home = `${env.root}/fresh/home`;
-  allowed.add("fresh");
+  allowed.add(a).add(b);
   const host = new SubagentHost(home, new Map(), () => {});
-  assert.equal(host.mcpServers("fresh")[0].name, serverName("fresh"));
+  assert.equal(host.mcpServers(a)[0].name, "pi_22f89e6d27b4acfe", "changing this breaks tool names in existing histories");
   assert.ok(fs.existsSync(home));
+  assert.notEqual(host.mcpServers(b)[0].name, host.mcpServers(a)[0].name);
+  // agy suffixes a server whose config changed, even only its token
+  assert.deepEqual(host.mcpServers(a), host.mcpServers(a));
 });

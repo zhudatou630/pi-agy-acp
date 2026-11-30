@@ -365,9 +365,11 @@ function serve() {
             ? { ...resume, description: "review tests", input_files: [], isolation: "" }
             : { prompt: "review a.ts", description: "review a.ts", subagent_type: "explore", model: "claude/opus", input_files: ["a.ts", "notes.txt"], isolation: "worktree" },
         }];
-        const caller = scenario === "stranger" ? "unknown-conversation" : sessionId;
+        // agy's own subagents call with their own conversation id under ours as the root
+        const caller = scenario === "stranger" || scenario === "agychild" ? "unknown-conversation" : sessionId;
         const other = [...mcpServers].findLast(([id, s]) => id !== sessionId && s.length)?.[0];
-        const meta = { "antigravity.google/conversation_id": caller, "antigravity.google/root_conversation_id": scenario === "foreignroot" ? other : caller };
+        const root = scenario === "foreignroot" ? other : scenario === "agychild" ? sessionId : caller;
+        const meta = { "antigravity.google/conversation_id": caller, "antigravity.google/root_conversation_id": root };
         for (const { id, name, args } of calls) {
           const toolName = `mcp_${server.name}_${name}`;
           const call = { toolCallId: id, name: toolName, kind: "other", title: `Run ${toolName}`, rawInput: { ...args, toolSummary: "Ask a pi agent" } };

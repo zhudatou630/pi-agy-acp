@@ -36,7 +36,7 @@ function bridge(): Bridge | undefined {
 }
 
 /** A name per pi session: agy suffixes a name it already knows with a fresh hash, so a shared "pi" made tool names change across agy restarts. */
-export const serverName = (piSessionId: string) => `pi_${crypto.createHash("sha256").update(piSessionId).digest("hex").slice(0, 16)}`;
+const serverName = (piSessionId: string) => `pi_${crypto.createHash("sha256").update(piSessionId).digest("hex").slice(0, 16)}`;
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
@@ -108,7 +108,7 @@ export class SubagentHost {
       case "ping":
         return send({ result: {} });
       case "tools/list": {
-        // shortcut: read when agy starts the server; profile or model changes apply from the next session/resume
+        // shortcut: read when agy starts the relay, which it reuses until agy restarts; profile or model changes wait for that
         const available = bridge()?.available(piSessionId);
         return send({ result: { tools: available ? [toolSpec(available), resultSpec, steerSpec, abortSpec] : [] } });
       }
@@ -146,7 +146,7 @@ export class SubagentHost {
         const timeoutMs = args.timeout_ms === undefined ? DEFAULT_WAIT_MS : args.timeout_ms;
         if (!Number.isFinite(timeoutMs) || timeoutMs < 1) return reply("timeout_ms must be a number of at least 1.", true);
         // Stop cancels the turn: end the wait unconsumed so the report is still delivered later
-        const wait = { waitMs: Math.min(timeoutMs, MAX_WAIT_MS), signal: acp?.activeTurn?.abort.signal };
+        const wait = { waitMs: Math.min(timeoutMs, MAX_WAIT_MS), signal: acp.activeTurn?.abort.signal };
         const { text, details } = await b.result(args.wait === true ? { ...request, ...wait } : request);
         return reply(text, details?.status === "failed");
       }
@@ -167,7 +167,7 @@ export class SubagentHost {
         ...(str(args.thinking) ? { thinking: str(args.thinking) } : {}),
       };
       // agy announces the card before it calls MCP, one call at a time.
-      const card = acp && [...acp.tools.values()].reverse().find((t) => isSubagentTool(t.name) && !t.subagent && !isTerminal(t));
+      const card = [...acp.tools.values()].reverse().find((t) => isSubagentTool(t.name) && !t.subagent && !isTerminal(t));
       const parentToolCallId = card?.id ?? `agy-${crypto.randomUUID()}`;
       const request = { parentSessionId, parentToolCallId, task: prompt };
       const started = resume
