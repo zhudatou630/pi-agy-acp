@@ -298,6 +298,12 @@ function serve() {
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `picked:${res?.outcome?.optionId ?? res?.outcome?.outcome}` } });
         return finish("end_turn");
       }
+      case "steps": {
+        const call = { toolCallId: "steps", name: "update_steps", kind: "other", title: "Run update_steps", rawInput: { steps: [{ title: "Count apples", status: "done" }, { title: "Check total", status: "in_progress" }] } };
+        u({ sessionUpdate: "tool_call", ...call, status: "in_progress" });
+        u({ sessionUpdate: "tool_call_update", ...call, status: "completed" });
+        return finish("end_turn");
+      }
       case "plan":
         u({ sessionUpdate: "plan", entries: [{ content: "step one", status: "completed" }, { content: "step two", status: "in_progress" }] });
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "planned" } });

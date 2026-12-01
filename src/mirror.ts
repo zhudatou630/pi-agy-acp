@@ -80,8 +80,16 @@ const previewAliases = new Map(Object.entries({
   SearchPath: "path", SearchDirectory: "path", Directory: "path", Path: "path", AbsolutePath: "path",
 }));
 
+function stepEntries(s: ToolState) {
+  const steps = s.rawInput?.steps;
+  if (s.name !== "update_steps" || !Array.isArray(steps)) return undefined;
+  return steps.map((step) => ({ content: step?.title, status: step?.status === "done" ? "completed" : step?.status }));
+}
+
 /** pi tool name + arguments for a mirror call. Arguments only drive pi-web's display. */
 export function mirrorCall(s: ToolState): { name: string; args: Record<string, any> } {
+  const entries = stepEntries(s);
+  if (entries) return { name: "agy_todo", args: { entries } };
   const input = inputOf(s);
   if (s.kind === "execute") {
     const command = pick(input, "CommandLine", "command", "Command", "cmd") ?? s.title ?? "";
@@ -185,7 +193,7 @@ export async function mirrorResult(s: ToolState): Promise<MirrorResult> {
     text = AGY_SUBAGENT_NOTE; // "completed" only means dispatched
   } else if (!text.trim()) {
     const p = primaryPath(s);
-    text = isError ? "Failed" : s.kind === "read" && p ? `Read ${p}` : "Done";
+    text = isError ? "Failed" : s.kind === "read" && p ? `Read ${p}` : planMarkdown(stepEntries(s) ?? []) || "Done";
   }
   text = clip(text, s.kind === "execute");
   if (notes.length) text = `${text}\n${notes.join(" ")}`;

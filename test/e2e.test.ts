@@ -166,6 +166,13 @@ test("plan updates become an agy_todo card", async () => {
   assert.equal(lastText(session), "planned");
 });
 
+test("update_steps shows the reported steps, not just Done", async () => {
+  const { session } = await createSession(env);
+  await session.prompt("SCRIPT:steps");
+  const result = session.messages.find((m: any) => m.role === "toolResult" && m.toolName === "agy_todo");
+  assert.equal(result?.content[0].text, "- [x] Count apples\n- [ ] **in progress** Check total");
+});
+
 test("session title from agy names the pi session", async () => {
   const { session } = await createSession(env);
   await session.prompt("SCRIPT:title");

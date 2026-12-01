@@ -189,7 +189,7 @@ steer 去重用的“已直接发给 agy 的输入”只放在内存里的 turn 
 | edit，只有 newText（write_file） | `agy_write` | `{path, content}`，预览前 32,000 字符 | 不生成 `details.patch`，避免重复显示和存储 |
 | read | `agy_read` | `{path}`，有行号时附 `startLine` / `endLine` | 截断到 2 万字符 |
 | search / fetch / think / other / MCP | `agy_tool` | 简单业务参数在 `title`、`kind` 前；常见预览键统一为 `query` / `pattern` / `path` | content 里的文本 |
-| plan | `agy_todo` | `{entries}` | 勾选清单 |
+| `plan` 或 `update_steps` | `agy_todo` | `{entries}` | 勾选清单；`update_steps` 取 `rawInput.steps` 的标题和各自状态，不用工具调用的完成状态 |
 
 补充说明：
 
