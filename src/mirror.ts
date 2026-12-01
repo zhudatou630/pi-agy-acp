@@ -25,6 +25,10 @@ export interface ToolState {
 /** Only the delegation tool gets a subagent card; agy may put a hex hash after the server name. */
 export const isSubagentTool = (name: string | undefined) => !!name && /^mcp_pi_(?:[0-9a-f]+_)?Agent$/.test(name);
 
+const FOLLOWUP_TITLES = new Map([["get_subagent_result", "pi agent: get result"], ["steer_subagent", "pi agent: steer"], ["abort_subagent", "pi agent: stop"]]);
+/** Our relay's other three tools; pi-web leaves their cards out of the turn's tool count. */
+const followupTitle = (name: string | undefined) => FOLLOWUP_TITLES.get(/^mcp_pi_(?:[0-9a-f]+_)?(\w+)$/.exec(name ?? "")?.[1] ?? "");
+
 export const MIRROR_TOOLS = ["agy_bash", "agy_edit", "agy_write", "agy_read", "agy_tool", "agy_todo"] as const;
 
 export function mergeToolUpdate(prev: ToolState | undefined, u: any): ToolState {
@@ -108,7 +112,7 @@ export function mirrorCall(s: ToolState): { name: string; args: Record<string, a
     if (s.kind) args.kind = s.kind;
     return { name: "agy_tool", args };
   }
-  const title = isSubagentTool(s.name) ? `pi agent: ${input.description || input.subagent_type || input.resume || "task"}` : s.title;
+  const title = isSubagentTool(s.name) ? `pi agent: ${input.description || input.subagent_type || input.resume || "task"}` : followupTitle(s.name) ?? s.title;
   const args: Record<string, any> = {};
   for (const [k, v] of Object.entries(input)) {
     if (k === "toolSummary" || k === "title" || k === "kind") continue;
@@ -152,6 +156,7 @@ export interface MirrorResult {
 
 export async function mirrorResult(s: ToolState): Promise<MirrorResult> {
   const details: Record<string, any> = { ...s.subagent, agy: { title: s.title, kind: s.kind, name: s.name, status: s.status } };
+  if (followupTitle(s.name)) details.kind = "pi-web-subagent-followup";
   const notes: string[] = [];
   if (s.aborted) return { content: [{ type: "text", text: s.aborted }], details, isError: true };
   if (s.background && s.status !== "completed" && s.status !== "failed") {
