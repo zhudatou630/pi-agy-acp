@@ -105,9 +105,11 @@ provider 不能假定“注册它的那个实例”就是发请求的会话，�
   "acpSessionId": "…", "cwd": "…", "createdAt": 0, "lastActive": 0,
   // 本 ACP 会话产出的 pi assistant 消息（保留最近 200 条）；error / aborted 的标 discardable
   "produced": [ {"id": "agy:<acp8>:<随机>", "discardable": false}, … ],
-  "failedKey": "<sha256 前 16 位>"         // 已到达 agy 但失败的 prompt：pi 自动重试时不重发
+  "failedKey": "<重试指纹>"                 // 已到达 agy 但失败的 prompt：pi 自动重试时不重发
 } ] }
 ```
+
+含图片的 prompt 用 `img:` 前缀的指纹：先对每张图片的 base64 原文取 SHA-256，再用摘要代替图片数据计算整条输入的指纹，不改变发给 agy 的内容。已有的无前缀失败记录仍按原算法比对。
 
 steer 去重用的“已直接发给 agy 的输入”只放在内存里的 turn 上，不落盘。每个 pi 会话最多保留 5 个 binding，对应 `/tree` 的不同分支。文件写入用 tmp 文件加 rename；超过 60 天的文件在启动时清理。不用 `pi.appendEntry`，理由是：fork 会把 entry 复制到新会话，而 provider 拿不到可写的 session。
 

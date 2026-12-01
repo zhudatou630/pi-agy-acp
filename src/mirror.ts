@@ -71,8 +71,13 @@ const MAX_WRITE_PREVIEW = 32_000;
 const MAX_EDIT_ARG = 24_000;
 const MAX_PATCH_CHARS = 40_000;
 
+// V8 slices can retain the entire tool output. Copy only the displayed UTF-16 code units.
+function copySlice(text: string, start: number, end?: number): string {
+  return Buffer.from(text.slice(start, end), "utf16le").toString("utf16le");
+}
+
 function preview(text: string, limit: number): string {
-  return text.length <= limit ? text : text.slice(0, limit) + `\n… (truncated, ${text.length} chars total; open the file to view all)`;
+  return text.length <= limit ? text : copySlice(text, 0, limit) + `\n… (truncated, ${text.length} chars total; open the file to view all)`;
 }
 
 const previewAliases = new Map(Object.entries({
@@ -152,8 +157,8 @@ function textOf(s: ToolState): string {
 function clip(text: string, keepEnd: boolean): string {
   if (text.length <= MAX_RESULT) return text;
   return keepEnd
-    ? `… (truncated, ${text.length} chars total; the end is shown)\n${text.slice(-MAX_RESULT)}`
-    : `${text.slice(0, MAX_RESULT)}\n… (truncated, ${text.length} chars total)`;
+    ? `… (truncated, ${text.length} chars total; the end is shown)\n${copySlice(text, -MAX_RESULT)}`
+    : `${copySlice(text, 0, MAX_RESULT)}\n… (truncated, ${text.length} chars total)`;
 }
 
 export interface MirrorResult {

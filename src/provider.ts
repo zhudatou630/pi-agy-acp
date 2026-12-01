@@ -1,9 +1,9 @@
 // streamSimple: pi context → ACP prompt (or continuation) → pi assistant events.
 import { calculateCost, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { AssistantMessage, AssistantMessageEventStream, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { type Binding, type BindingFile, inputHash, matchBinding, newInputs, newResponseId, splitFresh } from "./bindings.ts";
+import { type Binding, type BindingFile, matchBinding, newInputs, newResponseId, splitFresh } from "./bindings.ts";
 import { mirrorCall, planMarkdown } from "./mirror.ts";
-import { historyTranscript, inputsToBlocks, REPLAY_MAX_CHARS, type AcpBlock } from "./replay.ts";
+import { historyTranscript, inputsToBlocks, promptHash, REPLAY_MAX_CHARS, type AcpBlock } from "./replay.ts";
 import { type AcpSession, addUsage, type Runtime, type SessionOwner } from "./runtime.ts";
 import { TIMEOUT, type Turn } from "./turn.ts";
 
@@ -229,7 +229,7 @@ async function run(registered: Instance, model: Model<any>, messages: any[], opt
       const transcript = history.length ? historyTranscript(history, REPLAY_MAX_CHARS, messages) : "";
       const prompt: AcpBlock[] = [transcript, inst.readOnly() ? READ_ONLY_NOTE : ""].filter(Boolean).map((text) => ({ type: "text" as const, text }));
       prompt.push(...blocks);
-      const key = inputHash(JSON.stringify([transcript, blocks])); // the user's input, not our note
+      const key = promptHash(transcript, blocks, b!.failedKey); // the user's input, not our note
       if (b!.failedKey === key) {
         // pi retries "transient" errors by resending; agy may already have acted on this prompt
         b!.failedKey = undefined;

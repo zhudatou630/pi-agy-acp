@@ -1,8 +1,19 @@
 // pi messages → ACP prompt content: user input blocks, other-model notes, bounded history transcript.
+import { hash } from "node:crypto";
 import { inputHash } from "./bindings.ts";
 import { planMarkdown } from "./mirror.ts";
 
 export type AcpBlock = { type: "text"; text: string } | { type: "image"; mimeType: string; data: string };
+
+/** Hash image data directly instead of building a second base64-sized JSON string just for retries. */
+export function promptHash(transcript: string, blocks: AcpBlock[], failedKey?: string): string {
+  // An unprefixed failure on disk must still compare using the original fingerprint.
+  if ((failedKey && !failedKey.startsWith("img:")) || !blocks.some((b) => b.type === "image")) {
+    return inputHash(JSON.stringify([transcript, blocks]));
+  }
+  const compact = blocks.map((b) => b.type === "image" && typeof b.data === "string" ? { ...b, data: hash("sha256", b.data) } : b);
+  return "img:" + inputHash(JSON.stringify([transcript, compact]));
+}
 
 const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;

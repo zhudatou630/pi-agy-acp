@@ -8,7 +8,7 @@ import { BindingStore, inputHash, matchBinding, newInputs, splitFresh, type Bind
 import { mapThinkingLevel, toPiModels, SEED_CATALOG } from "../src/catalog.ts";
 import { redact } from "../src/debug.ts";
 import { isSubagentTool, mergeToolUpdate, mirrorCall, mirrorResult, unifiedDiff } from "../src/mirror.ts";
-import { historyTranscript, inputsToBlocks, REPLAY_MAX_CHARS } from "../src/replay.ts";
+import { historyTranscript, inputsToBlocks, promptHash, REPLAY_MAX_CHARS, type AcpBlock } from "../src/replay.ts";
 import { AcpProcess } from "../src/acp.ts";
 import { AcpSession, Runtime } from "../src/runtime.ts";
 import { TIMING, Turn } from "../src/turn.ts";
@@ -44,6 +44,32 @@ test("large write and edit mirrors bound their previews without duplicating the 
   const result = await mirrorResult(tool);
   assert.equal(result.details.patch, undefined);
   assert.match(result.content[0].text, /diff omitted: \d+ chars/);
+});
+
+test("clipped mirror text preserves UTF-16 code units even at a split emoji", async () => {
+  const body = "a".repeat(19_999) + "😀" + "z".repeat(19_999);
+  for (const kind of ["read", "execute"]) {
+    const r = await mirrorResult(mergeToolUpdate(undefined, { kind, rawOutput: { output: body } }));
+    const text = r.content[0].text;
+    if (kind === "read") assert.ok(text.startsWith(body.slice(0, 20_000)));
+    else assert.ok(text.endsWith(body.slice(-20_000)));
+  }
+});
+
+test("image retry keys distinguish bytes, metadata, order and transcript, and match pre-upgrade failures", () => {
+  const img = { type: "image", mimeType: "image/png", data: "AQI=" } as const;
+  const text = { type: "text", text: "look" } as const;
+  const blocks = [text, img];
+  const key = promptHash("history", blocks);
+  assert.equal(promptHash("history", blocks, key), key);
+  for (const changed of [[img, text], [text, { ...img, data: "AQM=" }], [text, { ...img, mimeType: "image/jpeg" }], [{ ...text, text: "again" }, img]] satisfies AcpBlock[][]) {
+    assert.notEqual(promptHash("history", changed, key), key);
+  }
+  assert.notEqual(promptHash("other history", blocks, key), key);
+  const old = inputHash(JSON.stringify(["history", blocks]));
+  assert.notEqual(key, old, "new image prompts use the compact fingerprint");
+  assert.equal(promptHash("history", blocks, old), old);
+  assert.equal(promptHash("", [text]), inputHash(JSON.stringify(["", [text]])));
 });
 
 test("card previews use business keys, read ranges, and normalized empty command output", async () => {

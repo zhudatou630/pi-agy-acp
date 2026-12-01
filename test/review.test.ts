@@ -1,5 +1,6 @@
 // Regression tests for the review findings (concurrency, steer order, retry, crash, close).
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
 import { assistants, createSession, lastText, runtime, setupEnv, sleep, until } from "./helpers.ts";
@@ -23,9 +24,12 @@ test("two pi sessions with colliding agy tool ids each get their own results", a
 
 test("pi's automatic retry does not resend a prompt agy already received", async () => {
   const { session } = await createSession(env, { settings: { retry: { enabled: true, maxRetries: 2, baseDelayMs: 10 } } });
-  await session.prompt("SCRIPT:fail429");
+  const image = { type: "image", mimeType: "image/png", data: fs.readFileSync(new URL("../docs/research/probe/red.b64", import.meta.url), "utf8").trim() };
+  await session.prompt("SCRIPT:fail429", { images: [image] });
   await until(() => !session.isStreaming, 5000);
-  assert.equal(promptsWith("SCRIPT:fail429").length, 1);
+  const sent = promptsWith("SCRIPT:fail429");
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].params.prompt.find((b: any) => b.type === "image"), image);
   assert.match(assistants(session).at(-1).errorMessage, /not resending automatically/);
 });
 
