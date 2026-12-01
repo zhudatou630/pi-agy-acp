@@ -24,6 +24,14 @@ test("only subagent start/resume tool names get subagent cards", () => {
   }
 });
 
+test("only the relay's follow-up tools are marked as follow-ups", async () => {
+  const kind = async (name: string) => (await mirrorResult(mergeToolUpdate(undefined, { name, kind: "other", status: "completed" }))).details.kind;
+  assert.equal(await kind("mcp_pi_9f9e3b21_get_subagent_result"), "pi-web-subagent-followup");
+  assert.equal(await kind("mcp_pi_abort_subagent"), "pi-web-subagent-followup");
+  assert.equal(await kind("mcp_pi_9f9e3b21_Agent"), undefined);
+  assert.equal(await kind("mcp_other_get_subagent_result"), undefined);
+});
+
 test("large write and edit mirrors bound their previews without duplicating the result", async () => {
   const body = "x".repeat(40_001);
   const diff = { type: "diff", path: "file", oldText: "", newText: body };

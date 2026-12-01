@@ -172,11 +172,13 @@ test("result, steer and abort use the token's parent session and do not link the
     ["call_foreign", "Subagent does not belong to this session", true],
   ] as const) {
     const result = card(session, id);
-    assert.equal(result.details.kind, undefined, `${id} is not a subagent parent card`);
+    assert.equal(result.details.kind, "pi-web-subagent-followup", `${id} is not a subagent parent card`);
     assert.equal(result.details.sessionId, undefined);
     assert.equal(result.content[0].text, text);
     assert.equal(result.isError, isError);
   }
+  const title = (id: string) => session.messages.flatMap((m: any) => (m.role === "assistant" ? m.content : [])).find((c: any) => c.id === id).arguments.title;
+  assert.deepEqual(["call_result", "call_steer", "call_abort"].map(title), ["pi agent: get result", "pi agent: steer", "pi agent: stop"]);
 });
 
 test("a call from another session, or from one we cannot place, is refused", async () => {
