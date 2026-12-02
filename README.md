@@ -1,5 +1,13 @@
 # pi-agy-acp
 
+> **已停止更新：本项目已并入 [pi-web](https://github.com/zhudatou630/pi-web)（v1.10.0 起内置）。**
+>
+> 迁移：升级 pi-web 到 v1.10.0 或更高 → 从 `~/.pi/agent/settings.json` 的 `packages` 里删掉 `git:github.com/zhudatou630/pi-agy-acp` → 在 pi-web 的 Settings › Models 点“添加 provider”，在“本地命令行”里选 Antigravity 开启。
+>
+> 不迁移也能继续用：已安装的本插件照常工作，并且优先于 pi-web 的内置版本，只是不会再收到更新（包括对 agy 新版本的适配）。pi TUI 用户可以继续用这个仓库的最后版本。
+>
+> *No longer maintained: merged into [pi-web](https://github.com/zhudatou630/pi-web) as a built-in provider since v1.10.0. Remove this package from `packages` and turn Antigravity on in pi-web's Settings › Models.*
+
 一个 [pi](https://pi.dev) 扩展包：通过官方 Antigravity CLI 自带的 ACP 服务端（`agy acp`），把 Antigravity 的模型接成 pi 的 provider `antigravity`，主要针对 pi-web 优化。
 
 定位是“在 pi 里用 Antigravity 的模型”，而不是在 pi 里再套一个 Antigravity 客户端：
